@@ -21,10 +21,10 @@ import { conventionName, PAGE_NAME } from "../story/naming.js";
 import { applyThemeProfile, listThemeProfiles } from "../story/themes.js";
 import { applyThemeResource } from "../story/theme-create.js";
 import { metadataFor } from "../story/datasphere-search.js";
-import { listDesignAssets } from "../story/assets.js";
+import { findAsset, listDesignAssets } from "../story/assets.js";
 import { listModels } from "../story/models.js";
 import { browser } from "../browser/session.js";
-import { applyMinimalStyle, formatTableNumbers, formatViz, scaleFor, type Scale } from "../story/format.js";
+import { applyMinimalStyle, formatTableNumbers, formatViz, scaleFor, setTableUnitPosition, type Scale } from "../story/format.js";
 const SCALE = z.enum(["Default", "Unformatted", "Thousand", "Million", "Billion", "Auto-Formatted"]);
 const KPI_FILTER = z.object({
   dimension: z.string(),
@@ -39,7 +39,7 @@ import { compositePropertyValues, describeComposite } from "../story/composite.j
 const isLean = (c: { height?: number; properties: string[] }) => (c.height ?? 999) <= 48 && c.properties.includes("Title");
 import { bindModel } from "../story/binding.js";
 import { createSacResponsiveStory, createTableStory, resolveUser } from "./story.js";
-import { sacModel, type PlanningModel } from "../story/planwrite.js";
+import { sacModel, storyModelMetadata, type PlanningModel } from "../story/planwrite.js";
 import { fetchSacModelMetadata, type ModelMetadata } from "../story/metadata.js";
 import { addTableVersionFilter, sacDatasetIdOf, sacModelRef, setTableTitle, toSacFragment, withVersion } from "../story/sac-fragments.js";
 import { bindPlanningDataSource } from "../story/planning.js";
@@ -75,7 +75,7 @@ interface CanvasArgs {
   filters?: (string | { dimension: string; label?: string })[];
   kpis: { measure: string; label?: string; scale?: Scale; decimals?: number; filters?: z.infer<typeof KPI_FILTER>[] }[];
   charts: { dimension: string; measure: string; label?: string; scale?: Scale; decimals?: number }[];
-  table?: { dimension: string; measure: string; label?: string };
+  table?: { dimension: string; measure: string; label?: string; scale?: Scale; decimals?: number };
   filter?: { dimension: string; members: (string | { key: string; caption?: string })[] };
   theme?: string;
   template?: string;
@@ -90,8 +90,7 @@ async function generateCanvas(args: CanvasArgs) {
   if (!args.template || args.template === "none")
     throw new Error("The canvas layout builds on a story template that brings the Horizon CSS (card, card_Header) — pick one, e.g. the Horizon template");
   const assets = await listDesignAssets();
-  const t = assets.templates.find((x) => x.resourceId === args.template || x.name === args.template);
-  if (!t) throw new Error(`Template '${args.template}' not found. Available: ${assets.templates.map((x) => x.name).join(", ")}`);
+  const t = findAsset(assets.templates, args.template, "Template");
   const theme = args.theme && args.theme !== "none" ? args.theme : undefined;
   const user = await resolveUser(args.folderId);
   const meta = await fetchModelMetadata(args.connection, args.space, args.model);
@@ -147,7 +146,7 @@ interface SacGenArgs {
   title: string;
   kpis: { measure: string; label?: string; scale?: Scale; decimals?: number; filters?: z.infer<typeof KPI_FILTER>[] }[];
   charts: { dimension: string; measure: string; label?: string; scale?: Scale; decimals?: number }[];
-  table?: { dimension: string; measure: string; label?: string };
+  table?: { dimension: string; measure: string; label?: string; scale?: Scale; decimals?: number };
   theme?: string;
   template?: string;
   headerInverted?: boolean;
@@ -170,8 +169,7 @@ async function generateSacCanvas(args: SacGenArgs, m: PlanningModel) {
   if (!args.template || args.template === "none")
     throw new Error("The canvas layout builds on a story template that brings the Horizon CSS (card, card_Header) — pick one, e.g. the Horizon template");
   const assets = await listDesignAssets();
-  const t = assets.templates.find((x) => x.resourceId === args.template || x.name === args.template);
-  if (!t) throw new Error(`Template '${args.template}' not found. Available: ${assets.templates.map((x) => x.name).join(", ")}`);
+  const t = findAsset(assets.templates, args.template, "Template");
   const ds = m.dataSource as { SchemaName: string; ObjectName: string; System?: string };
   const meta: ModelMetadata = await fetchSacModelMetadata(m.endpoint, ds, m.name);
   const theme = args.theme && args.theme !== "none" ? args.theme : undefined;
@@ -319,7 +317,9 @@ async function generateSacResponsive(args: SacGenArgs, m: PlanningModel) {
     });
     addTableVersionFilter(c, table.widgetId, sacDatasetIdOf(ds));
     setTableTitle(c, table.widgetId, args.table.label ?? m.name);
-    formatTableNumbers(c, tableName, [measure], { scale: scaleFor({ measure }, args.scale, measureCaption(meta, measure)), decimals: args.decimals });
+    formatTableNumbers(c, tableName, [measure], { scale: args.table.scale ?? scaleFor({ measure }, args.scale, measureCaption(meta, measure)), decimals: args.table.decimals ?? args.decimals });
+    // scale/currency once in the column header instead of "Thousand" in every cell (T11 task 10)
+    setTableUnitPosition(c, tableName, "column");
   }
 
   if (theme) {
@@ -379,7 +379,16 @@ Dimensions/measures accept captions or technical names (see sac_model_metadata).
         .max(6)
         .default([]),
       charts: z.array(z.object({ dimension: z.string(), measure: z.string(), label: z.string().optional(), scale: SCALE.optional(), decimals: z.number().int().min(0).max(7).optional() })).max(6).default([]),
-      table: z.object({ dimension: z.string(), measure: z.string(), label: z.string().optional() }).optional().describe("Omit for a dashboard without a table"),
+      table: z
+        .object({
+          dimension: z.string(),
+          measure: z.string(),
+          label: z.string().optional(),
+          scale: z.enum(["Default", "Unformatted", "Thousand", "Million", "Billion", "Auto-Formatted"]).optional().describe("Own scale for the table, e.g. Million"),
+          decimals: z.number().int().min(0).max(7).optional(),
+        })
+        .optional()
+        .describe("Omit for a dashboard without a table"),
       filter: z
         .object({
           dimension: z.string(),
@@ -392,16 +401,13 @@ Dimensions/measures accept captions or technical names (see sac_model_metadata).
       layout: z.enum(["responsive", "canvas"]).optional().describe("Page layout. If omitted the tool asks"),
       headerInverted: z.boolean().optional().describe("Canvas only: dark header with white title. If omitted for a canvas the tool asks"),
       headerComposite: z.string().optional().describe("Canvas only: id of a header composite (sac_composite_header_create) used instead of the built-in header; its Title is set to the title"),
-      scale: SCALE.optional().default("Million").describe("Number scale for KPIs and charts without their own scale; percentage measures (%, PCT, PERCENT in name/label) default to unscaled"),
+      scale: SCALE.optional().default("Auto-Formatted").describe("Number scale for KPIs, charts and the table without their own scale (default Auto-Formatted: SAC picks thousand/million per value; only fix it when the user asks, e.g. 'in Millionen'); percentage measures (%, PCT, PERCENT in name/label) stay unscaled"),
       decimals: z.number().int().min(0).max(7).optional().default(1),
+      allVersions: z.boolean().optional().describe("Datasphere models with a version dimension: show all versions summed (else filter on one; asked otherwise)"),
       allowalteration: z.boolean().optional(),
     },
     async (args) => {
-      if (!args.allowalteration)
-        return toolError("Security Requirement: This operation changes data. Please confirm by calling again with 'allowalteration=true'.");
       try {
-        assertWritable("generate dashboard");
-
         // guidelines: theme, template and layout are decided with the user, never silently defaulted.
         const questions: { field: string; question: string; options: unknown[]; recommended?: string }[] = [];
         if (args.model === undefined) {
@@ -413,6 +419,13 @@ Dimensions/measures accept captions or technical names (see sac_model_metadata).
             options: [...models.filter((m) => m.supported), ...models.filter((m) => !m.supported)],
             recommended: models.find((m) => m.supported)?.model,
           });
+        }
+        // a given theme/template name is checked now, not only after the other questions are answered
+        if ((args.template && args.template !== "none") || (args.theme && args.theme !== "none")) {
+          await browser.ensureLoggedIn({ headless: config.headless, timeoutMs: 30_000 });
+          const assets = await listDesignAssets();
+          if (args.template && args.template !== "none") args.template = findAsset(assets.templates, args.template, "Template").name;
+          if (args.theme && args.theme !== "none") args.theme = findAsset(assets.themes, args.theme, "Theme").name;
         }
         if (args.theme === undefined || args.template === undefined) {
           await browser.ensureLoggedIn({ headless: config.headless, timeoutMs: 30_000 });
@@ -455,12 +468,32 @@ Dimensions/measures accept captions or technical names (see sac_model_metadata).
             ...(headers.find(isLean) ? { recommended: headers.find(isLean)!.name } : {}),
           });
         }
+        // Datasphere models with a version dimension: ask which version before building (T15 task 3: the warning came
+        // only after the story existed and every widget summed actual + plan)
+        if (args.model !== undefined && !args.allVersions && !questions.some((q) => q.field === "model")) {
+          await browser.ensureLoggedIn({ headless: config.headless, timeoutMs: 30_000 });
+          const isSac = args.connection || args.space ? false : Boolean(await sacModel(args.model).catch(() => undefined));
+          if (!isSac) {
+            const located = await metadataFor(args.model, args.connection, args.space).catch(() => undefined);
+            const vd = located?.meta.dimensions.find((d) => !d.plain && /version/i.test(`${d.name} ${d.caption}`));
+            const filtered = vd && args.filter && resolveDimension(located!.meta, args.filter.dimension).name === vd.name;
+            if (vd && !filtered)
+              questions.push({
+                field: "filter | allVersions",
+                question: `The model has the dimension ${vd.caption || vd.name}. Which version should the dashboard show? Without a filter all versions are added up (e.g. Actual + Plan).`,
+                options: [{ filter: { dimension: vd.name, members: ["<version, e.g. Actual>"] } }, { allVersions: true }],
+              });
+          }
+        }
         if (questions.length)
           return toolSuccess({
             needsInput: true,
             note: "Story was NOT created. Please clarify the questions with the user and repeat the call with the answers.",
             questions,
           });
+        if (!args.allowalteration)
+          return toolError("Security Requirement: This operation changes data. Please confirm by calling again with 'allowalteration=true'.");
+        assertWritable("generate dashboard");
         const modelName = args.model!;
         // SAC models (planning native/Seamless, analytic) are bound directly
         const sacM = args.connection || args.space ? undefined : await sacModel(modelName).catch(() => undefined);
@@ -500,7 +533,7 @@ Dimensions/measures accept captions or technical names (see sac_model_metadata).
         const story = await loadStory(storyId);
         const c = story.content;
         const model = storyModel(c);
-        const meta = await fetchModelMetadata(model.connection, model.space, model.model);
+        const meta = await storyModelMetadata(model);
         const allMeasures = meta.measures.map((m) => m.name);
         const names = appEntity(c).app.names as Record<string, string>;
         const taken = () => [...outlineNames(c).values()].map((n) => n.name);
@@ -595,7 +628,11 @@ Dimensions/measures accept captions or technical names (see sac_model_metadata).
             setPosition(c, id, { left: 0, top, width: LANE_COLUMNS, height: 16 });
             applyMinimalStyle(c, n.name);
             const measure = resolveMeasure(meta, args.table.measure);
-            formatTableNumbers(c, n.name, [measure], { scale: scaleFor({ measure }, args.scale, measureCaption(meta, measure)), decimals: args.decimals });
+            // the recorded table shows no title of its own
+            setTableTitle(c, id, args.table.label ?? measureCaption(meta, measure) ?? measure);
+            formatTableNumbers(c, n.name, [measure], { scale: args.table!.scale ?? scaleFor({ measure }, args.scale, measureCaption(meta, measure)), decimals: args.table!.decimals ?? args.decimals });
+            // scale/currency once in the column header instead of "Thousand" in every cell (T11 task 10)
+            setTableUnitPosition(c, n.name, "column");
           }
 
         if (args.filter) {
@@ -608,12 +645,20 @@ Dimensions/measures accept captions or technical names (see sac_model_metadata).
         }
 
         const saved = await saveStory(story);
+        // a version dimension without a filter sums actual and plan — say so instead of showing it silently
+        const versionDim = meta.dimensions.find((d) => !d.plain && /version/i.test(`${d.name} ${d.caption}`));
+        const filtered = args.filter && resolveDimension(meta, args.filter.dimension).name === versionDim?.name;
         return toolSuccess({
           storyId,
           name: args.name,
           widgets: [...outlineNames(c).values()].map((n) => n.name),
           updateCounter: saved.updateCounter,
           openURL: `/sap/fpa/ui/app.html#/story2&/s2/${storyId}/?type=RESPONSIVE&mode=view`,
+          ...(versionDim && !filtered
+            ? {
+                warning: `The model has the dimension ${versionDim.caption || versionDim.name}; without a filter all versions are added up (e.g. Actual + Plan). Clarify with the user and set filter {dimension: "${versionDim.name}", members: [...]} setzen.`,
+              }
+            : {}),
         });
       } catch (err) {
         return toolError(err);
@@ -669,8 +714,7 @@ work with the generator, responsive and canvas. Ask the user which one to use wh
         assertWritable("create story from template");
         await browser.ensureLoggedIn({ headless: config.headless, timeoutMs: 30_000 });
         const assets = await listDesignAssets();
-        const t = assets.templates.find((x) => x.resourceId === template || x.name === template);
-        if (!t) throw new Error(`Template '${template}' not found. Available: ${assets.templates.map((x) => x.name).join(", ")}`);
+        const t = findAsset(assets.templates, template, "Template");
         const user = await resolveUser(folderId);
         const { storyId, saved } = await createStoryFromTemplate({ templateId: t.resourceId, name, description, folderId, user });
         return toolSuccess({ storyId, name: saved.name, template: t.name, parentResId: saved.parentResId, openURL: `/sap/fpa/ui/app.html#/story2&/s2/${storyId}/?mode=view` });

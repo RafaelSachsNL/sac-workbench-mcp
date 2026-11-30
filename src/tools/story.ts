@@ -7,6 +7,7 @@
  * recorded once into templates/story_table.json and parameterised here.
  */
 
+import { modelMembers } from "../story/members.js";
 import { newCubeId } from "../story/binding.js";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -269,8 +270,9 @@ sac_story_generate_dashboard. Without connection all known Datasphere connection
       connection: z.string().optional().describe("SAC live connection name to Datasphere (default: found by the search, else config)"),
       space: z.string().optional().describe("Datasphere space (schema); default: found by the search, else config"),
       model: z.string().describe("Analytic model technical name, or SAC planning model name / C… id"),
+      members: z.array(z.string()).optional().describe("SAC models: list the members (ID + description) of these dimensions, e.g. ['Cookie']"),
     },
-    async ({ connection, space, model }) => {
+    async ({ connection, space, model, members }) => {
       try {
         await browser.ensureLoggedIn({ headless: config.headless, timeoutMs: 30_000 });
         const sac = connection || space ? undefined : await sacModel(model).catch(() => undefined);
@@ -281,6 +283,13 @@ sac_story_generate_dashboard. Without connection all known Datasphere connection
             dimensions: meta.dimensions.filter((d) => !d.plain).map(({ plain, ...d }) => d),
             planningDimensions: sac.dimensions,
             measures: meta.measures,
+            ...(members?.length
+              ? {
+                  members: Object.fromEntries(
+                    await Promise.all(members.map(async (d) => [d, await modelMembers(sac.cubeId, d).catch((e) => `not readable: ${String(e).slice(0, 200)}`)] as const)),
+                  ),
+                }
+              : {}),
             note: `SAC ${sac.analytic ? "analytic" : "planning"} model: the dashboard generator filters every widget to Version Actual; KPI tiles can filter Version (e.g. public.Plan) or a dynamic date range (Date).`,
           });
         }

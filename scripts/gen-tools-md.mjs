@@ -24,7 +24,7 @@ const transport = new StdioClientTransport({
   env: { ...process.env, SAC_EXPERT_TOOLS: "true" },
   stderr: "ignore",
 });
-const EXPERT = new Set(["sac_browser_eval", "sac_api_request", "sac_replay"]);
+const EXPERT = new Set(["sac_browser_eval", "sac_api_request", "sac_replay", "sac_browser_ui"]);
 const client = new Client({ name: "gen-tools-md", version: "0.0.1" });
 await client.connect(transport);
 const { tools } = await client.listTools();

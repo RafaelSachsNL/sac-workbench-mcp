@@ -6,6 +6,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { sacGet, sacPost, sacDelete } from "../auth/sac-client.js";
 import { getConfig, toolSuccess, toolError } from "./_helpers.js";
+import { browser } from "../browser/session.js";
+import { assertWritable, config } from "../config.js";
+import { importCsv } from "../story/csvimport.js";
 
 const BASE = "/api/v1/dataimport";
 
@@ -329,6 +332,35 @@ export function registerDataImportTools(server: McpServer): void {
 
         const result = await sacPost(cfg, path, body);
         return toolSuccess(result);
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
+
+  server.tool(
+    "sac_import_csv",
+    `Load a CSV or Excel (.xlsx) file into an SAC or Seamless planning model in one call ("load the actuals from this Excel"). Columns are matched to the
+model's dimensions and measures by name or description; columns maps differing names, set gives fixed values for
+dimensions missing in the file (e.g. {Version: "Actual"}). Versions become public.<name>, months 2026-01 / 01.2026 →
+202601, numbers 1.234,56 or 1,234.56. dryRun: true shows the mapping, row count and totals first.`,
+    {
+      model: z.string().describe("Model name or id (C…)"),
+      file: z.string().describe("Absolute path of the .csv or .xlsx file"),
+      columns: z.record(z.string(), z.string()).optional().describe("CSV column → model dimension/measure"),
+      set: z.record(z.string(), z.string()).optional().describe("Fixed dimension values, e.g. {Version: 'Actual'}"),
+      ignore: z.array(z.string()).optional().describe("Columns to leave out, e.g. ['Region'] when it only feeds the hierarchy"),
+      sheet: z.string().optional().describe(".xlsx: worksheet (default first)"),
+      importMethod: z.enum(["Update", "Append", "CleanAndReplace"]).optional().describe("Default Update"),
+      dryRun: z.boolean().optional(),
+      allowalteration: z.boolean().optional(),
+    },
+    async ({ allowalteration, ...spec }) => {
+      if (!spec.dryRun && !allowalteration) return toolError("Security Requirement: This operation changes data. Please confirm by calling again with 'allowalteration=true'.");
+      try {
+        if (!spec.dryRun) assertWritable("import data");
+        await browser.ensureLoggedIn({ headless: config.headless, timeoutMs: 30_000 });
+        return toolSuccess(await importCsv(spec));
       } catch (err) {
         return toolError(err);
       }

@@ -2,6 +2,7 @@
  * Data Analyzer: insights (saved analyses) and the live models they run on.
  */
 
+import { gridToRows } from "../story/griddata.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { browser } from "../browser/session.js";
@@ -171,6 +172,36 @@ Opening Datasphere-based insights needs a Datasphere login in the browser once.`
           .filter((x) => x?.resourceSubtype === "INSIGHT")
           .map((x) => ({ insightId: x.resourceId, name: x.name, folderId: x.parentResId, modified: x.modifiedTime, openURL: insightUrl(x.resourceId) }));
         return toolSuccess(list);
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
+
+  server.tool(
+    "sac_insight_get",
+    "Read a Data Analyzer insight: opens it and returns the values it shows (rows, columns, values), largest result set first. Read-only.",
+    { insight: z.string().describe("Insight id or name"), maxRows: z.number().int().min(1).max(2000).optional() },
+    async ({ insight, maxRows }) => {
+      try {
+        await ready();
+        let id = insight;
+        if (!/^[0-9A-F]{32}$/.test(insight)) {
+          const res = await contentlib("getSearchList", { type: "STORY", value: insight, bIncTemporary: false, spaceId: null });
+          const hit = ((Array.isArray(res) ? res : []) as Json[]).find((x) => x?.resourceSubtype === "INSIGHT" && String(x.name).toLowerCase() === insight.toLowerCase());
+          if (!hit) throw new Error(`Insight '${insight}' not found`);
+          id = hit.resourceId;
+        }
+        const grids = await browser.pageGrids(insightUrl(id), { quietMs: 15_000 });
+        // the analyzer also runs small helper queries (members, totals): the table/chart is the largest grid
+        const parsed = grids
+          .map((g) => gridToRows(g))
+          .filter((p) => p.rows.length && p.rows.some((r) => Object.values(r.values).some((v) => v !== null)))
+          .sort((a, b) => b.rows.length * b.columns.length - a.rows.length * a.columns.length);
+        if (!parsed.length) return toolSuccess({ insightId: id, note: "No data received — the insight may be empty or failed to load", openURL: insightUrl(id) });
+        const { columnKeys: _k, ...main } = parsed[0];
+        void _k;
+        return toolSuccess({ insightId: id, ...main, rows: main.rows.slice(0, maxRows ?? 200), openURL: insightUrl(id) });
       } catch (err) {
         return toolError(err);
       }

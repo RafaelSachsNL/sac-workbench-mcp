@@ -6,8 +6,41 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { sacGet, sacPost, sacPatch, sacDelete } from "../auth/sac-client.js";
 import { getConfig, toolSuccess, toolError, buildODataQuery } from "./_helpers.js";
+import { browser } from "../browser/session.js";
+import { loadStory, outlineNames } from "../story/content.js";
+import { forecastView, gridToRows } from "../story/griddata.js";
+import { downloadAddinWorkbook, listAddinWorkbooks } from "../story/addinworkbook.js";
+import { config } from "../config.js";
 
 export function registerContentTools(server: McpServer): void {
+  server.tool(
+    "sac_addin_workbooks",
+    `Workbooks of the SAP Analytics Cloud add-in for Microsoft Excel stored on the tenant (Files type "Add-in Workbook").
+action list: resource id, name, description, folder, owner, changed at (folderId / search to narrow). action download:
+writes the workbook (.xlsx, or .xlsm with VBA macros) to a local file and returns the path — hand it to an Excel tool
+to read or change it. Saving back to the tenant is not available yet (only the add-in itself saves).`,
+    {
+      action: z.enum(["list", "download"]),
+      folderId: z.string().optional().describe("list: only this folder (and below)"),
+      search: z.string().optional().describe("list: text in name or description"),
+      resourceId: z.string().optional().describe("download: the workbook's resource id"),
+      target: z.string().optional().describe("download: file path or folder (default ~/Downloads, file name from SAC)"),
+    },
+    async ({ action, folderId, search, resourceId, target }) => {
+      try {
+        await browser.ensureLoggedIn({ headless: config.headless, timeoutMs: 30_000 });
+        if (action === "list") {
+          const workbooks = await listAddinWorkbooks({ folderId, search });
+          return toolSuccess({ count: workbooks.length, workbooks });
+        }
+        if (!resourceId) throw new Error("download needs resourceId (from action list)");
+        return toolSuccess(await downloadAddinWorkbook(resourceId, target));
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
+
   // ── GET /api/v1/stories ─────────────────────────────────────────
   server.tool(
     "sac_stories_list",
@@ -275,21 +308,92 @@ WORKSPACE / TEAM FILES: To list all workspaces (team files spaces), filter by fo
   // ── GET /api/v1/widgetquery/getWidgetData ───────────────────────
   server.tool(
     "sac_widget_get_data",
-    "Get widget data from a story.",
+    `Values a story shows: opens the story (view mode) in the browser and returns the result set each widget received —
+rows, columns (measures / column members) and values, with all story, page and input-control filters (and filters set
+by startup scripts) applied. widgets: outline names (e.g. TA_ABWEICHUNG_JE_REGION_001); omitted = all data widgets.
+Read-only; use it to check dashboards against sac_plan_read instead of screenshots.`,
     {
       storyId: z.string().describe("Story ID"),
-      widgetId: z.string().describe("Widget ID"),
-      type: z.string().optional().default("kpiTile").describe("Widget type"),
+      widgets: z.array(z.string()).optional().describe("Outline names; default all"),
+      maxRows: z.number().int().min(1).max(5000).optional().describe("Rows per widget (default 100)"),
+      raw: z.boolean().optional().describe("Also return the raw InA grid (debugging)"),
     },
-    async ({ storyId, widgetId, type }) => {
+    async ({ storyId, widgets, maxRows, raw }) => {
       try {
-        const cfg = getConfig();
-        const qs = buildODataQuery({ storyId, widgetId, type });
-        const result = await sacGet(cfg, `/api/v1/widgetquery/getWidgetData${qs}`);
-        return toolSuccess(result);
+        const story = await loadStory(storyId);
+        const names = outlineNames(story.content);
+        const wanted = widgets?.length
+          ? widgets.map((n) => {
+              const hit = [...names.entries()].find(([, v]) => v.name === n);
+              if (!hit) throw new Error(`No widget named '${n}'`);
+              return hit[0];
+            })
+          : undefined;
+        const grids = await browser.storyData(storyId, { waitFor: wanted });
+        const want = wanted
+          ? wanted
+          : // SAC's own helper queries (e.g. "udm") have no widget; input controls only list their members
+            [...grids.keys()].filter((id) => names.has(id) && !/^C?IC_/.test(names.get(id)!.name));
+        const out: Record<string, unknown> = {};
+        for (const id of want) {
+          const name = names.get(id)?.name ?? id;
+          const g = grids.get(id);
+          if (!g) {
+            out[name] = { error: "no data received (not a data widget, hidden, or did not load)" };
+            continue;
+          }
+          const parsed = gridToRows(g);
+          // forecast layout tables: the visible columns (actual before the cut-over, then forecast) and the year's sum
+          const layout = forecastLayoutOf(story.content, id);
+          if (layout) {
+            const view = forecastView(parsed, layout);
+            out[name] = { ...view, rows: view.rows.slice(0, maxRows ?? 100), ...(raw ? { raw: g } : {}) };
+            continue;
+          }
+          const { columnKeys: _keys, ...rest } = parsed;
+          void _keys;
+          // variance members come back under their calculation id — name them like the chart does
+          const vnames = varianceNames(story.content, id);
+          const rename = (s: string) => vnames.get(s) ?? s;
+          out[name] = {
+            ...rest,
+            columns: rest.columns.map(rename),
+            rows: parsed.rows.slice(0, maxRows ?? 100).map((r) => ({ ...r, values: Object.fromEntries(Object.entries(r.values).map(([k, v]) => [rename(k), v])) })),
+            ...(raw ? { raw: g } : {}),
+          };
+        }
+        return toolSuccess({ storyId, widgets: out });
       } catch (err) {
         return toolError(err);
       }
     },
   );
+}
+
+/** forecastLayout settings of a table widget (by widget id), if it uses SAC's forecast layout. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function forecastLayoutOf(content: any, widgetId: string): unknown {
+  for (const page of content.entities.find((e: { type?: string }) => e?.type === "story")?.data?.pages ?? []) {
+    const reg = page?.content?.widgets?.find((w: { id?: string }) => w?.id === widgetId);
+    if (!reg) continue;
+    const entity = content.entities.find((e: { id?: string }) => e?.id === reg.definition?.entityId);
+    for (const seg of entity?.data?.content?.segments ?? []) if (seg?.dataRegion?.forecastLayout?.type === "forecast") return seg.dataRegion.forecastLayout;
+  }
+  return undefined;
+}
+
+/** Calculation id → readable name for the variances of a chart ("Abweichung % (A vs B)"). */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function varianceNames(content: any, widgetId: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const page of content.entities.find((e: { type?: string }) => e?.type === "story")?.data?.pages ?? []) {
+    const reg = page?.content?.widgets?.find((w: { id?: string }) => w?.id === widgetId);
+    for (const v of reg?.definition?.vizDefinition?.variances ?? []) {
+      for (const c of v.calculations ?? []) {
+        const id = JSON.parse(c.id ?? "[{}]")[0]?.calculationId;
+        if (id) out.set(id, `Abweichung${c.calculationType === "percentage" ? " %" : ""} (${v.reference?.measureCaption ?? "A"} vs ${v.base?.measureCaption ?? "B"})`);
+      }
+    }
+  }
+  return out;
 }

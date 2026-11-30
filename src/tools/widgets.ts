@@ -2,6 +2,7 @@
  * Widget fragments as tools: learn a widget once from the UI (extract), then add it to any story.
  */
 
+import { memberId, modelMembers } from "../story/members.js";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -12,20 +13,22 @@ import { browser } from "../browser/session.js";
 import { conventionName } from "../story/naming.js";
 import { addStoryFilter } from "../story/filters.js";
 import { applyThemeProfile, captureThemeProfile, listThemeProfiles } from "../story/themes.js";
-import { formatViz, applyMinimalStyle } from "../story/format.js";
+import { formatViz, applyMinimalStyle, findRegistryWidget, setTableUnitPosition } from "../story/format.js";
 import { addSwapControl } from "../story/swapcontrols.js";
 import { SIGNAL_COLOR_NOTE, signalColorsIn } from "../story/colors.js";
 import { addInputControl } from "../story/inputcontrols.js";
-import { getStoryCss, setStoryCss, upsertCssClass } from "../story/css.js";
-import { moveWidget, replaceInTexts, setFlowLayout, setWidgetPosition, setWidgetText, styleWidget } from "../story/canvas.js";
-import { createTheme, setStoryTheme, syncStoryTheme, themeCss, updateTheme } from "../story/theme-create.js";
+import { getGlobalCssClass, getStoryCss, setGlobalCssClass, setStoryCss, upsertCssClass } from "../story/css.js";
+import { moveWidget, replaceInTexts, setFlowLayout, setWidgetPosition, setWidgetText, shareFlowWidth, styleWidget } from "../story/canvas.js";
+import { applyThemeResource, createTheme, syncStoryTheme, themeCss, updateTheme } from "../story/theme-create.js";
 import { THEME_CSS_LIMIT, validateCss } from "../story/css-validate.js";
-import { listDesignAssets } from "../story/assets.js";
+import { findAsset, listDesignAssets } from "../story/assets.js";
 import { addThreshold, attachThreshold } from "../story/thresholds.js";
-import { addMeasureVariance, calculation, modelMeasure } from "../story/variance.js";
+import { addMeasureVariance, calculation, modelMeasure, setStoryVarianceColors, type VarianceType } from "../story/variance.js";
 import { addCalcToViz, addRestrictedMeasure, dropPreExecute, removeMeasureFromViz } from "../story/calculations.js";
 import { extractFragment, insertFragment, removeWidget, storyModel, textToHtml, type Fragment } from "../story/fragments.js";
-import { fetchModelMetadata, resolveDimension, resolveMeasure } from "../story/metadata.js";
+import { resolveDimension, resolveMeasure } from "../story/metadata.js";
+import { monthRange, storyModelMetadata } from "../story/planwrite.js";
+import { applyTable, readTable } from "../story/table.js";
 import { ALTERATION_MSG, toolError, toolSuccess } from "./_helpers.js";
 import { dirOf } from "../paths.js";
 import { applyChart, CHART_TYPES, readChart } from "../story/chart.js";
@@ -38,6 +41,17 @@ const FRAGMENT_DIR = resolve(dirOf(import.meta.url), "..", "..", "templates", "f
 const fragmentFile = (name: string) => join(FRAGMENT_DIR, `${name.replace(/[^\w.-]/g, "_")}.json`);
 const snapshotFile = (storyId: string, label: string) =>
   join(config.captureDir, "snapshots", `${storyId}__${label.replace(/[^\w.-]/g, "_")}.json`);
+
+/** Dimension names of the story's model (undefined when the story has several models or the lookup fails). */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function modelDimensions(content: any): Promise<string[] | undefined> {
+  try {
+    // all InA dimensions — the plain dimension list leaves out Version and Date
+    return (await storyModelMetadata(storyModel(content))).allDimensionNames;
+  } catch {
+    return undefined;
+  }
+}
 
 export function registerWidgetTools(server: McpServer): void {
   server.tool(
@@ -61,14 +75,14 @@ compares it with the live story. Name the dimensions and measures the widget use
         const readSnap = (l: string) => JSON.parse(readFileSync(snapshotFile(storyId, l), "utf8")).content;
         const base = readSnap(before);
         const current = after ? readSnap(after) : (await loadStory(storyId)).content;
-        const model = storyModel(current);
-        const meta = await fetchModelMetadata(model.connection, model.space, model.model);
+        // widgets without data (buttons, dropdowns, sliders …) need no model
+        const meta = dimensions.length || measures.length ? await storyModelMetadata(storyModel(current)) : undefined;
         const frag = extractFragment(base, current, {
           widgetName,
           name,
           description,
-          dimensions: dimensions.map((d) => resolveDimension(meta, d)),
-          measures: measures.map((m) => resolveMeasure(meta, m)),
+          dimensions: dimensions.map((d) => resolveDimension(meta!, d)),
+          measures: measures.map((m) => resolveMeasure(meta!, m)),
           textMarker,
         });
         mkdirSync(FRAGMENT_DIR, { recursive: true });
@@ -165,7 +179,7 @@ position in grid units, bound to the story's model with the given dimensions and
         // Widgets without data (text, shapes, containers) keep their parts free of the source model.
         const needsModel = JSON.stringify(frag.parts).includes(frag.tokens.model.cubeId);
         const model = needsModel ? storyModel(story.content, args.datasetId) : frag.tokens.model;
-        const meta = needsModel ? await fetchModelMetadata(model.connection, model.space, model.model) : undefined;
+        const meta = needsModel ? await storyModelMetadata(model) : undefined;
         const { widgetId } = insertFragment(story.content, frag, {
           container: args.container,
           outlineName: name,
@@ -200,7 +214,7 @@ position in grid units, bound to the story's model with the given dimensions and
         assertWritable("add story filter");
         const story = await loadStory(storyId);
         const model = storyModel(story.content, datasetId);
-        const meta = await fetchModelMetadata(model.connection, model.space, model.model);
+        const meta = await storyModelMetadata(model);
         const dim = resolveDimension(meta, dimension);
         const id = addStoryFilter(story.content, model, dim, members.map((m) => (typeof m === "string" ? { key: m } : m)));
         const saved = await saveStory(story);
@@ -244,7 +258,7 @@ Minimal look: no header icon (hideIcon defaults to true). Name defaults to the c
         assertWritable("add input control");
         const story = await loadStory(storyId);
         const model = storyModel(story.content);
-        const meta = await fetchModelMetadata(model.connection, model.space, model.model);
+        const meta = await storyModelMetadata(model);
         const position = Object.fromEntries(Object.entries({ left, top, width, height }).filter(([, v]) => v !== undefined));
         const taken = [...outlineNames(story.content).values()].map((n) => n.name);
         if (kind === "measureSwap" || kind === "dimensionSwap") {
@@ -283,35 +297,53 @@ Minimal look: no header icon (hideIcon defaults to true). Name defaults to the c
   server.tool(
     "sac_story_css",
     `Read or change the story CSS (Edit CSS on story level). action get | set (replace all) | class (insert/replace one
-class: className + widget type panel/flowpanel/text/button or a raw inner selector + declarations). Assign the class to
-widgets with sac_story_style_widget.`,
+class: className + widget type panel/flowpanel/text/button or a raw inner selector + declarations) | global (className =
+Global Default Class Name for every widget without an own class; "" removes). class with global: true also makes the
+class the global default — one call styles all widgets. Assign a class to single widgets with sac_story_style_widget
+(a widget class replaces the global one completely).`,
     {
       storyId: z.string(),
-      action: z.enum(["get", "set", "class"]),
+      action: z.enum(["get", "set", "class", "global"]),
+      global: z.boolean().optional().describe("For class: also set it as Global Default Class Name"),
       css: z.string().optional().describe("For set"),
       className: z.string().optional(),
-      widget: z.string().optional().describe("panel | flowpanel | text | button | any | raw selector"),
+      widget: z.string().optional().describe("panel | flowpanel | text | button | chart | table | any | raw selector; several comma-separated (e.g. 'chart, table')"),
       declarations: z.string().optional().describe("e.g. 'border-left: 4px solid #0A6ED1; background-color: #fff'"),
       forceCss: z.boolean().optional().describe("Save even if the CSS check reports problems"),
       allowalteration: z.boolean().optional(),
     },
-    async ({ storyId, action, css, className, widget, declarations, forceCss, allowalteration }) => {
+    async ({ storyId, action, css, className, widget, declarations, forceCss, global, allowalteration }) => {
       try {
         const story = await loadStory(storyId);
-        if (action === "get") return toolSuccess({ css: getStoryCss(story.content) });
+        if (action === "get") return toolSuccess({ css: getStoryCss(story.content), globalClass: getGlobalCssClass(story.content) || null });
         if (!allowalteration) return toolError(ALTERATION_MSG);
         assertWritable("change story css");
+        if (action === "global") {
+          if (className === undefined) throw new Error("global needs className (\"\" removes)");
+          const own = setGlobalCssClass(story.content, className);
+          const saved = await saveStory(story);
+          return toolSuccess({ globalClass: className || null, ...(className && own.length ? { note: `Widgets with an own class (${own.join(", ")}) ignore the global class` } : {}), updateCounter: saved.updateCounter });
+        }
         let block: string | undefined;
+        let own: string[] = [];
         if (action === "set") setStoryCss(story.content, css ?? "");
         else {
           if (!className || !declarations) throw new Error("class needs className and declarations");
           block = upsertCssClass(story.content, className, widget ?? "any", declarations);
+          if (global) own = setGlobalCssClass(story.content, className);
         }
         // SAC stores story CSS unchecked; unsupported rules may work today but are not supported → refuse unless forced
         const cssErrors = validateCss(action === "set" ? (css ?? "") : (block ?? ""));
         if (cssErrors.length && !forceCss) return toolSuccess({ needsInput: true, note: "Story CSS NOT saved: it breaks SAC rules (forceCss overrides).", cssErrors });
+        // a class nobody carries does nothing (T15 task 12: "saptheme" without a theme default class)
+        let unused: string | undefined;
+        if (className) {
+          const esc = className.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const used = new RegExp(`"(?:cssClassName|globalCssClassName|globalDefaultClassName|defaultCssClassName)"\\s*:\\s*"${esc}"`).test(JSON.stringify(story.content));
+          if (!used) unused = `No widget and no theme default class uses '${className}' yet — assign it with sac_story_style_widget (cssClass) or it has no effect`;
+        }
         const saved = await saveStory(story);
-        return toolSuccess({ ...(block ? { block } : {}), updateCounter: saved.updateCounter });
+        return toolSuccess({ ...(block ? { block } : {}), ...(global ? { globalClass: className } : {}), ...(own.length ? { note: `Widgets with an own class (${own.join(", ")}) ignore the global class` } : {}), ...(unused ? { warning: unused } : {}), updateCounter: saved.updateCounter });
       } catch (err) {
         return toolError(err);
       }
@@ -358,17 +390,22 @@ widgets with sac_story_style_widget.`,
 
   server.tool(
     "sac_story_apply_theme",
-    "Apply a theme profile (see sac_theme_capture) to a story. Available profiles are listed when the name is unknown.",
+    "Apply a theme to a story: a captured theme profile (sac_theme_capture) or a theme from the repository by name or id.",
     { storyId: z.string(), theme: z.string(), allowalteration: z.boolean().optional() },
     async ({ storyId, theme, allowalteration }) => {
       if (!allowalteration) return toolError(ALTERATION_MSG);
       try {
         assertWritable("apply theme");
-        if (!listThemeProfiles().includes(theme)) throw new Error(`Unknown theme profile '${theme}'. Available: ${listThemeProfiles().join(", ")}`);
         const story = await loadStory(storyId);
-        applyThemeProfile(story.content, theme);
+        // a captured profile, else a theme in the repository (same as sac_story_set_theme)
+        let applied = theme;
+        if (listThemeProfiles().includes(theme)) applyThemeProfile(story.content, theme);
+        else
+          applied = await applyThemeResource(story.content, theme).catch(() => {
+            throw new Error(`'${theme}' is neither a theme profile (${listThemeProfiles().join(", ") || "none"}) nor a theme in the repository`);
+          });
         const saved = await saveStory(story);
-        return toolSuccess({ theme, updateCounter: saved.updateCounter });
+        return toolSuccess({ theme: applied, updateCounter: saved.updateCounter });
       } catch (err) {
         return toolError(err);
       }
@@ -421,8 +458,7 @@ changes: palette, theme CSS, canvas background, panel radius, variance colours.`
         assertWritable("create theme");
         await browser.ensureLoggedIn({ headless: config.headless, timeoutMs: 30_000 });
         const themes = (await listDesignAssets()).themes;
-        const base = themes.find((t) => t.resourceId === baseTheme || t.name === baseTheme);
-        if (!base) throw new Error(`Theme '${baseTheme}' not found. Available: ${themes.map((t) => t.name).join(", ")}`);
+        const base = findAsset(themes, baseTheme, "Theme");
         const { forceCss, ...rest } = changes;
         const cssErrors = rest.css ? validateCss(rest.css, "theme") : [];
         if (cssErrors.length && !forceCss) return toolSuccess({ needsInput: true, note: "Theme NOT created: CSS breaks SAC rules (SAC would drop the whole theme CSS).", cssErrors });
@@ -492,20 +528,17 @@ of the theme: pass 'stories' (ids) to update those copies too — otherwise the 
 
   server.tool(
     "sac_story_set_theme",
-    "Assign a theme (repository object, by name or id) to a story.",
+    "Assign a theme (repository object, by name or id) to a story: reference and the story's own copy of it, so the look changes at once.",
     { storyId: z.string(), theme: z.string(), allowalteration: z.boolean().optional() },
     async ({ storyId, theme, allowalteration }) => {
       if (!allowalteration) return toolError(ALTERATION_MSG);
       try {
         assertWritable("set story theme");
         const story = await loadStory(storyId);
-        const themes = (await listDesignAssets()).themes;
-        const t = themes.find((x) => x.resourceId === theme || x.name === theme);
-        if (!t) throw new Error(`Theme '${theme}' not found`);
-        const full = await contentlib("getResourceEx", { resourceId: t.resourceId, metadata: { name: true, packageId: true, updateCounter: true } }).catch(() => ({}));
-        setStoryTheme(story.content, { resourceId: t.resourceId, version: (full as { updateCounter?: number }).updateCounter, packageId: (full as { packageId?: string }).packageId });
+        // reference + the story's own copy of the theme — the reference alone leaves the story in its old look
+        const name = await applyThemeResource(story.content, theme);
         const saved = await saveStory(story);
-        return toolSuccess({ theme: t.name, updateCounter: saved.updateCounter });
+        return toolSuccess({ theme: name, updateCounter: saved.updateCounter });
       } catch (err) {
         return toolError(err);
       }
@@ -514,7 +547,7 @@ of the theme: pass 'stories' (ids) to update those copies too — otherwise the 
 
   server.tool(
     "sac_story_format_widget",
-    "Format a chart or KPI widget: title, subtitle, number scale (Thousand/Million/Billion/Auto-Formatted) and decimal places. Tables: scale and decimals for all their measures.",
+    "Format a chart or KPI widget: title, subtitle, number scale (Thousand/Million/Billion/Auto-Formatted) and decimal places. Tables: scale and decimals for all their measures, unitIn = where scale/currency show (column header instead of every cell).",
     {
       storyId: z.string(),
       widget: z.string().describe("Outline name"),
@@ -522,6 +555,7 @@ of the theme: pass 'stories' (ids) to update those copies too — otherwise the 
       subtitle: z.string().optional(),
       scale: z.enum(["Default", "Unformatted", "Thousand", "Million", "Billion", "Auto-Formatted"]).optional(),
       decimals: z.number().int().min(0).max(7).optional(),
+      unitIn: z.enum(["column", "row", "cells", "none"]).optional().describe("Tables: scale/currency once per column header (best when measures are the columns), per row, in every cell, or none (SAC default)"),
       minimal: z.boolean().optional().describe("Minimal look: hide subtitle (charts/KPIs) or the whole header (tables)"),
       allowalteration: z.boolean().optional(),
     },
@@ -530,10 +564,13 @@ of the theme: pass 'stories' (ids) to update those copies too — otherwise the 
       try {
         assertWritable("format widget");
         const story = await loadStory(storyId);
+        const isTable = !findRegistryWidget(story.content, widget).definition?.vizDefinition;
+        const ignored = isTable && f.subtitle !== undefined ? ["subtitle (tables have none)"] : [];
+        if (isTable) delete (f as { subtitle?: string }).subtitle;
         if (Object.values(f).some((v) => v !== undefined)) formatViz(story.content, widget, f);
         if (minimal) applyMinimalStyle(story.content, widget);
         const saved = await saveStory(story);
-        return toolSuccess({ widget, ...f, updateCounter: saved.updateCounter });
+        return toolSuccess({ widget, ...f, ...(ignored.length ? { ignored } : {}), updateCounter: saved.updateCounter });
       } catch (err) {
         return toolError(err);
       }
@@ -570,10 +607,14 @@ pick it up. Example: ok ≥ 100000000, warning 50000000–100000000, critical < 
         assertWritable("add threshold");
         const story = await loadStory(storyId);
         const model = storyModel(story.content, datasetId);
-        const meta = await fetchModelMetadata(model.connection, model.space, model.model);
-        const m = resolveMeasure(meta, measure);
+        const meta = await storyModelMetadata(model);
         const ds = story.content.entities.find((e: { type?: string; id: string }) => e.type === "dataset" && (!datasetId || e.id === datasetId));
-        const id = addThreshold(story.content, ds.id, m, ranges, title);
+        // a story calculation (e.g. "Zielerreichung %") or a model measure
+        const calc = (story.content.entities.find((e: { type?: string }) => e.type === "calculation")?.entities ?? []).find(
+          (c: { isDeleted?: boolean; name?: string; id?: { id: string } }) => !c.isDeleted && (c.name === measure || c.id?.id === measure),
+        );
+        const m = calc ? calc.id.id : resolveMeasure(meta, measure);
+        const id = addThreshold(story.content, ds.id, m, ranges, title, calc ? { ref: calc.id, name: calc.name } : undefined);
         for (const w of applyTo ?? []) attachThreshold(story.content, w, id);
         const saved = await saveStory(story);
         return toolSuccess({ thresholdId: id, measure: m, ranges, appliedTo: applyTo ?? [], updateCounter: saved.updateCounter });
@@ -585,31 +626,41 @@ pick it up. Example: ok ≥ 100000000, warning 50000000–100000000, critical < 
 
   server.tool(
     "sac_story_add_variance",
-    "Add a variance to a bar/column chart comparing measure A (usually the plotted one) with measure B: variance = A − B (absolute).",
+    `Add a variance to a bar/column chart comparing measure A (usually the plotted one) with measure B: absolute A − B,
+percent (A − B) / |B| ("Abweichung in %") or both. A and B: model measures or story calculations (e.g. restricted
+measures Umsatz Forecast / Umsatz Plan). The bars use the theme's variance colours (usually green/red — the intended use
+of signal colours); colors sets other ones for the whole story, only when the user asks.`,
     {
       storyId: z.string(),
       widget: z.string().describe("Outline name of the chart"),
       compare: z.string().describe("Measure A"),
       to: z.string().describe("Measure B"),
+      show: z.enum(["absolute", "percent", "both"]).optional().describe("Default absolute"),
+      colors: z.object({ positive: z.string(), negative: z.string() }).optional().describe("Variance colours for the story, e.g. {positive: '#1f6f8b', negative: '#9a9a9a'}"),
       datasetId: z.string().optional(),
       allowalteration: z.boolean().optional(),
     },
-    async ({ storyId, widget, compare, to, datasetId, allowalteration }) => {
+    async ({ storyId, widget, compare, to, show, colors, datasetId, allowalteration }) => {
       if (!allowalteration) return toolError(ALTERATION_MSG);
       try {
         assertWritable("add variance");
         const story = await loadStory(storyId);
         const model = storyModel(story.content, datasetId);
-        const meta = await fetchModelMetadata(model.connection, model.space, model.model);
+        const meta = await storyModelMetadata(model);
         const ds = story.content.entities.find((e: { type?: string; id: string }) => e.type === "dataset" && (!datasetId || e.id === datasetId));
-        const ids = addMeasureVariance(
-          story.content,
-          widget,
-          modelMeasure(ds.id, resolveMeasure(meta, compare)),
-          modelMeasure(ds.id, resolveMeasure(meta, to)),
-        );
+        // story calculations (e.g. restricted measures "Absatz Ist" / "Absatz Plan") or model measures
+        const calcs = (story.content.entities.find((e: { type?: string }) => e.type === "calculation")?.entities ?? []).filter(
+          (c: { isDeleted?: boolean }) => !c.isDeleted,
+        ) as { id: { id: string }; name: string }[];
+        const operand = (n: string) => {
+          const c = calcs.find((x) => x.name === n || x.id?.id === n);
+          return c ? calculation(c.id.id, c.name) : modelMeasure(ds.id, resolveMeasure(meta, n));
+        };
+        const types: VarianceType[] = show === "percent" ? ["percentage"] : show === "both" ? ["absolute", "percentage"] : ["absolute"];
+        const ids = addMeasureVariance(story.content, widget, operand(compare), operand(to), types);
+        const col = colors ? setStoryVarianceColors(story.content, colors.positive, colors.negative) : undefined;
         const saved = await saveStory(story);
-        return toolSuccess({ widget, compare, to, ...ids, updateCounter: saved.updateCounter });
+        return toolSuccess({ widget, compare, to, show: show ?? "absolute", ...ids, ...(col ? { varianceColors: colors, before: col.before } : {}), updateCounter: saved.updateCounter });
       } catch (err) {
         return toolError(err);
       }
@@ -639,7 +690,7 @@ instead of the original measure and adds the variance current − previous. Work
         for (const y of [current, previous]) if (!/^\d{2,8}$/.test(y)) throw new Error(`'${y}' is not a year/period prefix`);
         const story = await loadStory(storyId);
         const model = storyModel(story.content, datasetId);
-        const meta = await fetchModelMetadata(model.connection, model.space, model.model);
+        const meta = await storyModelMetadata(model);
         const m = resolveMeasure(meta, measure);
         const dim = resolveDimension(meta, dimension);
         const ds = story.content.entities.find((e: { type?: string; id: string }) => e.type === "dataset" && (!datasetId || e.id === datasetId));
@@ -731,9 +782,10 @@ get A, change, apply to B).`,
     "sac_story_chart",
     `Change an existing chart declaratively; only the given parts change. type (${CHART_TYPES.join(", ")}; metric =
 Numeric Point), measures (model measure ids or calculation names), dimensions (main dimension feed of the type:
-categoryAxis / donut colour / treemap title), color and pattern (dimension, e.g. Version: Actual solid, Plan hatched;
-[] removes), feeds {feed: [...]} for anything else, legend true/false, hierarchy {Dim: {id, level}}, filters (members, e.g. Version ["Actual"] —
-restricted measures need exactly one version; or dynamic date: year/quarter/month/day with last/next). Keeps the chart query in line with the feeds
+categoryAxis / donut colour / treemap title), color or pattern (a dimension, [] removes; not the same dimension on both —
+for Actual solid / Plan hatched put Version on color and use sac_story_set_colors versions), feeds {feed: [...]} for anything else, legend true/false, hierarchy {Dim: {id, level}}, filters (members, e.g. Version ["Actual"] —
+restricted measures need exactly one version; or dynamic date: year/quarter/month/day with last/next), sort by a measure
+(asc/desc), top/bottom n, orientation (bars/columns). Keeps the chart query in line with the feeds
 (axes, dimension list, measure filter), which a plain JSON patch does not.`,
     {
       storyId: z.string(),
@@ -762,6 +814,18 @@ restricted measures need exactly one version; or dynamic date: year/quarter/mont
           }),
         )
         .optional(),
+      sort: z
+        .object({ by: z.string().optional().describe("Measure or calculation; default the first plotted measure"), direction: z.enum(["asc", "desc"]) })
+        .nullable()
+        .optional()
+        .describe("null removes the sort"),
+      top: z
+        .object({ n: z.number(), by: z.string().optional(), dimension: z.string().optional(), bottom: z.boolean().optional() })
+        .nullable()
+        .optional()
+        .describe("Top (or bottom) n members of the main dimension by a measure; null removes it"),
+      orientation: z.enum(["horizontal", "vertical"]).optional().describe("Bar/column charts: horizontal bars or vertical columns"),
+      title: z.string().optional().describe("Chart title"),
       allowalteration: z.boolean().optional(),
     },
     async ({ storyId, chart, allowalteration, ...spec }) => {
@@ -769,8 +833,23 @@ restricted measures need exactly one version; or dynamic date: year/quarter/mont
       try {
         assertWritable("change chart");
         const story = await loadStory(storyId);
-        const changes = applyChart(story.content, chart, spec);
+        const { title, ...chartSpec } = spec;
+        let changes = applyChart(story.content, chart, chartSpec);
+        if (title !== undefined) {
+          formatViz(story.content, chart, { title });
+          changes = [...changes.filter((c) => !c.startsWith("note: title")), `title: ${title}`];
+        }
         if (!changes.length) return toolSuccess({ changes, note: "Nothing to change." });
+        // naming convention after a change of type, measure or dimension: suggest the fitting name (T15: the old
+        // suggestion kept "…_NACH_FILIALE" after switching to months)
+        if (chartSpec.type || chartSpec.dimensions || chartSpec.measures) {
+          const r = readChart(story.content, chart);
+          const prefix: Record<string, string> = { barcolumn: "CH_BAR_", stackedbar: "CH_BAR_", line: "CH_LIN_", area: "CH_ARE_", donut: "CH_DON_", pie: "CH_PIE_", treemap: "CH_TRE_", metric: "CH_KPI_" };
+          const norm = (s: string) => s.toUpperCase().replace(/Ä/g, "AE").replace(/Ö/g, "OE").replace(/Ü/g, "UE").replace(/ß/g, "SS").replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
+          const base = `${prefix[r.type] ?? "CH_"}${norm(String(r.measures?.[0] ?? ""))}${r.dimensions?.[0] ? `_NACH_${/^(date|datum|zeit|time)$/i.test(String(r.dimensions[0])) ? "MONAT" : norm(String(r.dimensions[0]))}` : ""}`;
+          changes = changes.filter((c) => !c.startsWith("note: outline name"));
+          if (!chart.startsWith(base)) changes.push(`note: by the naming convention this chart would be ${base}_001 — rename with sac_story_rename_widgets (scripts follow)`);
+        }
         const saved = await saveStory(story);
         return toolSuccess({ changes, chart: readChart(story.content, chart), updateCounter: saved.updateCounter });
       } catch (err) {
@@ -780,18 +859,102 @@ restricted measures need exactly one version; or dynamic date: year/quarter/mont
   );
 
   server.tool(
+    "sac_story_table_get",
+    `Read a table as a short description: rows, columns (dimensions next to the measures), measures, totals per
+dimension and their position, hidden rows/columns, plus the dimensions and calculations it could use. Same shape as
+sac_story_table accepts.`,
+    { storyId: z.string(), table: z.string().describe("Outline name, e.g. TA_ABSATZ_NACH_COOKIE_001") },
+    async ({ storyId, table }) => {
+      try {
+        const story = await loadStory(storyId);
+        return toolSuccess(readTable(story.content, table, await modelDimensions(story.content)));
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
+
+  server.tool(
+    "sac_story_table",
+    `Change an existing table declaratively; only the given parts change. rows (dimensions, outer to inner), columns
+(dimensions next to the measures, e.g. ["Version"]; [] = measures only), measures (model measure ids or calculation
+names), totals {Dim: true/false} and totalsPosition top/bottom, hide/unhide rows or columns as member tuples, e.g.
+{Cookie: "PRO"} for a row or {measure: "Absatz", Version: "Plan"} for a column ("all" for unhide), filters (members per
+dimension, [] removes), lines (separator per member of a row dimension) / clearLines. Number format:
+sac_story_format_widget.`,
+    {
+      storyId: z.string(),
+      table: z.string().describe("Outline name of the table"),
+      rows: z.array(z.string()).optional(),
+      columns: z.array(z.string()).optional(),
+      measures: z.array(z.string()).optional(),
+      totals: z.record(z.string(), z.boolean()).optional(),
+      totalsPosition: z.enum(["top", "bottom"]).optional(),
+      hide: z.array(z.record(z.string(), z.string())).optional(),
+      unhide: z.union([z.literal("all"), z.array(z.record(z.string(), z.string()))]).optional(),
+      filters: z
+        .array(z.object({ dimension: z.string(), members: z.array(z.string()).describe("Member ids (Version: Actual/Plan); [] removes the filter") }))
+        .optional(),
+      lines: z
+        .array(z.object({ dimension: z.string(), position: z.enum(["top", "bottom", "both"]).optional(), color: z.string().optional(), width: z.number().optional() }))
+        .optional()
+        .describe("Separator line below (default), above or both across the whole table row (header columns and data cells) for every member of a row dimension (SAC models), e.g. [{dimension: 'Filiale'}]. Outer row dimension = group line: only under the group's last row (inner dimensions at their last member by ID; missing if that member has no data). Colour default light grey"),
+      clearLines: z.boolean().optional(),
+      allowalteration: z.boolean().optional(),
+    },
+    async ({ storyId, table, allowalteration, ...spec }) => {
+      if (!allowalteration) return toolError(ALTERATION_MSG);
+      try {
+        assertWritable("change table");
+        const story = await loadStory(storyId);
+        const dims = await modelDimensions(story.content);
+        // separator lines are written per member: read the members of the dimension from the model
+        const lines = spec.lines?.length
+          ? await Promise.all(
+              spec.lines.map(async (l) => {
+                const ref = storyModel(story.content);
+                if (!ref.sac) throw new Error("Separator lines need the members of the dimension — available for SAC models");
+                const rowDims: string[] = readTable(story.content, table, dims).rows;
+                const inner = rowDims.slice(rowDims.indexOf(l.dimension) + 1);
+                // group edge = first/last member of each inner dimension (model order by ID, as the table sorts by default)
+                const edges = Object.fromEntries(
+                  await Promise.all(
+                    inner.map(async (d: string) => {
+                      const ms = (await modelMembers(ref.cubeId, d)).filter((m) => m.id && !m.id.startsWith("#")).sort((a, b) => a.id.localeCompare(b.id));
+                      if (!ms.length) throw new Error(`Lines: no members for '${d}'`);
+                      return [d, { first: ms[0], last: ms[ms.length - 1] }];
+                    }),
+                  ),
+                );
+                return { ...l, members: await modelMembers(ref.cubeId, l.dimension), edges };
+              }),
+            )
+          : undefined;
+        const changes = applyTable(story.content, table, { ...spec, lines }, dims);
+        if (!changes.length) return toolSuccess({ changes, note: "Nothing to change." });
+        const saved = await saveStory(story);
+        return toolSuccess({ changes, table: readTable(story.content, table, dims), updateCounter: saved.updateCounter });
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
+
+  server.tool(
     "sac_story_set_colors",
-    `Story-wide series colours for all charts of a model: fixed colour per member (members {Dim: {ID: "#hex"}}, with
+    `Story-wide series colours for all charts of a model: fixed colour per member (members {Dim: {ID: "#hex"}} — member
+IDs like BLV, not descriptions; "" removes a colour), with
 hierarchies {Dim: "H_KAT"} when the charts show a hierarchy — parents can get a colour too), colour/pattern per measure
 or calculation (measures {name: {color, pattern}}) and per version (versions {Plan: {color, pattern: "hatching8"}} =
-Actual solid, Plan hatched). Patterns: "" solid, hatching1…hatching8. Red/green series colours only after asking
+Actual solid, Plan hatched; color optional = keep the theme colour). Patterns: "" solid, hatching1…hatching8 — they show on
+bars and areas, not on lines. Default is always the theme: only set colours the user asked for. Red/green only after asking
 (confirmSignalColors).`,
     {
       storyId: z.string(),
       members: z.record(z.string(), z.record(z.string(), z.string())).optional(),
       hierarchies: z.record(z.string(), z.string()).optional(),
       measures: z.record(z.string(), z.object({ color: z.string(), pattern: z.string().optional() })).optional(),
-      versions: z.record(z.string(), z.object({ color: z.string(), pattern: z.string().optional() })).optional(),
+      versions: z.record(z.string(), z.object({ color: z.string().optional(), pattern: z.string().optional() })).optional(),
       model: z.string().optional().describe("Only when the story uses several models: part of the dataset id"),
       confirmSignalColors: z.boolean().optional(),
       allowalteration: z.boolean().optional(),
@@ -810,7 +973,34 @@ Actual solid, Plan hatched). Patterns: "" solid, hatching1…hatching8. Red/gree
       try {
         assertWritable("set series colours");
         const story = await loadStory(storyId);
+        // descriptions ("Blood Velvet") → member IDs, which SAC keys the colours by (SAC models)
+        const ref = (() => {
+          try {
+            return storyModel(story.content);
+          } catch {
+            return undefined;
+          }
+        })();
+        const resolved: string[] = [];
+        if (ref?.sac)
+          for (const [dim, map] of Object.entries(colors.members ?? {})) {
+            const unknown = Object.keys(map).filter((k) => /\s/.test(k));
+            if (!unknown.length) continue;
+            const list = await modelMembers(ref.cubeId, dim).catch(() => []);
+            for (const k of unknown) {
+              const id = memberId(list, k);
+              if (id && id !== k) {
+                map[id] = map[k];
+                delete map[k];
+                resolved.push(`${k} → ${id}`);
+              }
+            }
+          }
         const changes = setSeriesColors(story.content, colors, model);
+        if (resolved.length) changes.unshift(`members resolved: ${resolved.join(", ")}`);
+        // patterns (hatching) show on bars and areas only (T15 task 5: "Plan hatched" on a line chart had no effect)
+        const patterned = Object.values(colors.versions ?? {}).some((v) => v?.pattern) || Object.values(colors.measures ?? {}).some((v) => v?.pattern);
+        if (patterned && /"type"\s*:\s*"line"/.test(JSON.stringify(story.content))) changes.push("note: patterns show on bars and areas only — line charts keep solid lines (SAC offers no dashed line style per series — only width and smooth lines)");
         const saved = await saveStory(story);
         return toolSuccess({ changes, updateCounter: saved.updateCounter });
       } catch (err) {
@@ -856,6 +1046,109 @@ measure: formula with [#Calculation name] and [ModelMeasureId], numbers, + - * /
         }
         const saved = await saveStory(story);
         return toolSuccess({ id, name, kind: formula ? "calculated" : "restricted", charts: added, updateCounter: saved.updateCounter });
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
+
+  server.tool(
+    "sac_story_add_version_comparison",
+    `Version comparison in one call — "Actual vs. Plan vs. Forecast per region, variance in % and a traffic light below 95 %":
+creates a restricted measure per version (optionally per period, e.g. Ist 2026 / Plan 2027), percentage measures
+"<A> vs <B> %" = A / B * 100, puts them into a table (number format carried over, unit in the header) with a traffic
+light below the threshold, and into a bar chart with the variance in %. Variance bars and the traffic light use the
+theme's signal colours. Use after sac_story_generate_dashboard; table/chart = outline names of its widgets.`,
+    {
+      storyId: z.string(),
+      measure: z.string().describe("Model measure, e.g. Umsatz"),
+      versions: z
+        .array(z.object({ version: z.string().describe("e.g. Actual, Plan, Forecast"), period: z.string().optional().describe("e.g. 2026"), label: z.string().optional().describe("Default '<measure> <version> <period>'") }))
+        .min(2),
+      percent: z
+        .array(z.object({ of: z.string().describe("Label or version of the numerator"), vs: z.string().describe("Label or version of the base") }))
+        .optional()
+        .describe("Default: every later version vs the first"),
+      table: z.string().optional().describe("Table outline name to show the comparison"),
+      chart: z.string().optional().describe("Bar chart outline name: first percent pair as bars + variance in %"),
+      threshold: z.number().optional().describe("Traffic light: percent below this value is critical (e.g. 95)"),
+      model: z.string().optional(),
+      allowalteration: z.boolean().optional(),
+    },
+    async ({ storyId, measure, versions, percent, table, chart, threshold, model, allowalteration }) => {
+      if (!allowalteration) return toolError(ALTERATION_MSG);
+      try {
+        assertWritable("version comparison");
+        const story = await loadStory(storyId);
+        const dsIds = [...chartDatasets(story.content).keys()].filter((d) => !model || d.includes(model));
+        if (dsIds.length !== 1) throw new Error(dsIds.length ? `Several models, pass 'model' (${dsIds.join(" | ")})` : "No chart with a model in the story");
+        const ds = dsIds[0];
+        const meta = await storyModelMetadata(storyModel(story.content, ds));
+        const m = resolveMeasure(meta, measure);
+        const caption = (meta.measures as { name: string; caption: string }[]).find((x) => x.name === m)?.caption?.replace(/\s*\(.*\)$/, "") ?? measure;
+        const timeDim = meta.allDimensionNames?.find?.((d: string) => /^date$/i.test(d)) ?? "Date";
+        const created: { label: string; version: string; id: string }[] = [];
+        for (const v of versions) {
+          const vName = v.version.replace(/^public\./i, "");
+          const label = v.label ?? `${caption} ${vName}${v.period ? ` ${v.period}` : ""}`;
+          const restrictions: { dimension: string; members: string[] }[] = [{ dimension: "Version", members: [vName] }];
+          if (v.period) {
+            const [from, to] = monthRange(v.period);
+            const months: string[] = [];
+            for (let y = Number(from.slice(0, 4)), mo = Number(from.slice(4)); `${y}${String(mo).padStart(2, "0")}` <= to; mo === 12 ? ((mo = 1), y++) : mo++) months.push(`${y}${String(mo).padStart(2, "0")}`);
+            restrictions.push({ dimension: timeDim, members: months });
+          }
+          const id = upsertRestrictedMeasure(story.content, ds, { name: label, measure: m, restrictions, constantSelection: ["Version", ...(v.period ? [timeDim] : [])] });
+          created.push({ label, version: vName, id });
+        }
+        const find = (w: string) => created.find((c) => c.label === w) ?? created.find((c) => c.version.toLowerCase() === w.replace(/^public\./i, "").toLowerCase());
+        const pairs = (percent?.length ? percent : created.slice(1).map((c) => ({ of: c.label, vs: created[0].label }))).map((p) => {
+          const a = find(p.of);
+          const b = find(p.vs);
+          if (!a || !b) throw new Error(`percent: '${!a ? p.of : p.vs}' is none of ${created.map((c) => c.label).join(", ")}`);
+          return { a, b };
+        });
+        const pct: { name: string; id: string }[] = [];
+        for (const { a, b } of pairs) {
+          const name = `${a.label.replace(`${caption} `, "")} vs ${b.label.replace(`${caption} `, "")} %`;
+          pct.push({ name, id: upsertCalculatedMeasure(story.content, ds, { name, formula: `[#${a.label}] / [#${b.label}] * 100` }) });
+        }
+        const changes: string[] = [`measures: ${created.map((c) => c.label).join(", ")}`, `percent: ${pct.map((p) => p.name).join(", ")}`];
+        if (table) {
+          const dims = (await storyModelMetadata(storyModel(story.content))).allDimensionNames;
+          changes.push(...applyTable(story.content, table, { measures: [...created.map((c) => c.label), ...pct.map((p) => p.name)] }, dims));
+          setTableUnitPosition(story.content, table, "column");
+        }
+        if (threshold !== undefined)
+          for (const p of pct) {
+            const calc = (story.content.entities.find((e: { type?: string }) => e.type === "calculation")?.entities ?? []).find((c: { name?: string; isDeleted?: boolean }) => !c.isDeleted && c.name === p.name);
+            const tid = addThreshold(
+              story.content,
+              ds,
+              calc.id.id,
+              [
+                { name: `unter ${threshold} %`, semantic: "critical", high: threshold },
+                { name: `ab ${threshold} %`, semantic: "ok", low: threshold },
+              ],
+              `${p.name} Ampel`,
+              { ref: calc.id, name: calc.name },
+            );
+            if (table) attachThreshold(story.content, table, tid);
+            changes.push(`traffic light on ${p.name}: < ${threshold} critical`);
+          }
+        if (chart && pairs.length) {
+          const { a, b } = pairs[0];
+          changes.push(...applyChart(story.content, chart, { measures: [a.label, b.label] }));
+          const calcs = (story.content.entities.find((e: { type?: string }) => e.type === "calculation")?.entities ?? []) as { id: { id: string }; name: string; isDeleted?: boolean }[];
+          const op = (label: string) => {
+            const c = calcs.find((x) => !x.isDeleted && x.name === label)!;
+            return calculation(c.id.id, c.name);
+          };
+          addMeasureVariance(story.content, chart, op(a.label), op(b.label), ["percentage"]);
+          changes.push(`chart ${chart}: ${a.label} vs ${b.label} with variance in %`);
+        }
+        const saved = await saveStory(story);
+        return toolSuccess({ measures: created.map((c) => c.label), percent: pct.map((p) => p.name), changes, updateCounter: saved.updateCounter });
       } catch (err) {
         return toolError(err);
       }
@@ -914,9 +1207,10 @@ Name e.g. CH_KPI_SALES_001.`,
         )
         .optional(),
       position: z.record(z.string(), z.union([z.number(), z.string()])).optional(),
+      title: z.string().optional().describe("Tile title, e.g. 'Absatz laufendes Jahr'"),
       allowalteration: z.boolean().optional(),
     },
-    async ({ storyId, name, measure, container, sourceChart, filters, position, allowalteration }) => {
+    async ({ storyId, name, measure, container, sourceChart, filters, position, title, allowalteration }) => {
       if (!allowalteration) return toolError(ALTERATION_MSG);
       try {
         assertWritable("add KPI");
@@ -933,6 +1227,14 @@ Name e.g. CH_KPI_SALES_001.`,
         if (!source) throw new Error("No chart in the story to copy the model binding from; pass sourceChart");
         duplicateWidget(story.content, source, { name, container, position });
         const changes = applyChart(story.content, name, { type: "metric", measures: [measure], filters });
+        if (title !== undefined) {
+          formatViz(story.content, name, { title });
+          for (let i = changes.length - 1; i >= 0; i--) if (changes[i].startsWith("note: title")) changes.splice(i, 1);
+          changes.push(`title: ${title}`);
+        }
+        // KPI bar (flow panel with percent widths): the tiles share the width evenly
+        const share = container && !position ? shareFlowWidth(story.content, container) : undefined;
+        if (share) changes.push(`tiles in ${container}: ${share} % each`);
         const saved = await saveStory(story);
         return toolSuccess({ name, source, changes, chart: readChart(story.content, name), updateCounter: saved.updateCounter });
       } catch (err) {
@@ -952,7 +1254,10 @@ child sizes {NAME: {width, height}}. tiles: padding 4 / gap 8 instead of wrapper
       padding: z.union([z.number(), z.object({ top: z.number().optional(), right: z.number().optional(), bottom: z.number().optional(), left: z.number().optional() })]).optional(),
       gap: z.union([z.number(), z.object({ horizontal: z.number().optional(), vertical: z.number().optional() })]).optional(),
       order: z.array(z.string()).optional(),
-      sizes: z.record(z.string(), z.object({ width: z.number().optional(), height: z.number().optional() })).optional(),
+      sizes: z
+        .record(z.string(), z.object({ width: z.union([z.number(), z.string()]).optional(), height: z.union([z.number(), z.string()]).optional() }))
+        .optional()
+        .describe('Pixels, or a share of the panel like "33.33%"'),
       allowalteration: z.boolean().optional(),
     },
     async ({ storyId, container, allowalteration, ...opts }) => {
@@ -971,9 +1276,10 @@ child sizes {NAME: {width, height}}. tiles: padding 4 / gap 8 instead of wrapper
 
   server.tool(
     "sac_story_set_position",
-    `Position a widget in its container (canvas): pixel offsets left/top/right/bottom, or width/height. left+right
+    `Position a widget in its container. Canvas: pixel offsets left/top/right/bottom, or width/height; left+right
 (top+bottom) stretch it. Typical: a table filling a card below its 48 px title → left 8, top 56, right 8, bottom 8.
-container moves the widget into another container first (e.g. an input control into the filter bar flow panel).`,
+Responsive lane: grid cells — 36 columns, rows of 18 px (left/top/width/height); widgets in the way move down
+(shift false lets it overlap) and the lane grows. container moves the widget into another container first.`,
     {
       storyId: z.string(),
       widget: z.string().describe("Outline name"),
@@ -984,17 +1290,18 @@ container moves the widget into another container first (e.g. an input control i
       bottom: z.number().optional(),
       width: z.number().optional(),
       height: z.number().optional(),
+      shift: z.boolean().optional().describe("Responsive lane: move overlapping widgets down (default true)"),
       allowalteration: z.boolean().optional(),
     },
-    async ({ storyId, widget, container, allowalteration, ...pos }) => {
+    async ({ storyId, widget, container, shift, allowalteration, ...pos }) => {
       if (!allowalteration) return toolError(ALTERATION_MSG);
       try {
         assertWritable("position widget");
         const story = await loadStory(storyId);
         if (container) moveWidget(story.content, widget, container);
-        setWidgetPosition(story.content, widget, pos);
+        const placed = setWidgetPosition(story.content, widget, pos, { shift });
         const saved = await saveStory(story);
-        return toolSuccess({ widget, ...pos, updateCounter: saved.updateCounter });
+        return toolSuccess({ widget, ...placed, updateCounter: saved.updateCounter });
       } catch (err) {
         return toolError(err);
       }

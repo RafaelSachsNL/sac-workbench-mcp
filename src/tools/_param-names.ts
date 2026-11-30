@@ -17,7 +17,8 @@ type Json = any;
 
 const VALID = /^[a-zA-Z0-9_.-]{1,64}$/;
 
-export const EXPERT_TOOLS = new Set(["sac_browser_eval", "sac_api_request", "sac_replay"]);
+// sac_browser_ui (clicking in SAC) joined after test runs T05/T06 needed no UI clicks for story work (2026-11-11)
+export const EXPERT_TOOLS = new Set(["sac_browser_eval", "sac_api_request", "sac_replay", "sac_browser_ui"]);
 
 function isShape(x: unknown): x is Record<string, unknown> {
   return !!x && typeof x === "object" && !Array.isArray(x) && Object.values(x).every((v: Json) => v && typeof v === "object" && "_def" in v);

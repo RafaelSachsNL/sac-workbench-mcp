@@ -34,6 +34,8 @@ export interface PlanningModelSpec {
   dimensions: { name: string; description?: string }[];
   /** add a Plan version next to Actual (default true) */
   planVersion?: boolean;
+  /** further public versions next to Actual, e.g. ["Plan", "Forecast"] (overrides planVersion) */
+  versions?: string[];
   /**
    * Seamless Planning: store the data in this Datasphere space (must be enabled for SAC planning). Recorded from
    * New Model → Data Storage Location "SAP Datasphere": only repositoryId {spaceId, type DWC} on the dimensions and
@@ -142,8 +144,8 @@ export async function createPlanningModel(spec: PlanningModelSpec): Promise<{ cu
 
   // Version members (after the model, like the modeler)
   const versions = structuredClone(tpl["update:Version"]);
-  if (spec.planVersion ?? true)
-    versions.data.members.push({ ID: "public.Plan", _DESCRIPTION: "Plan", VERSION: "Plan", CATEGORY: "Planning", CURRENCY_CONVERSION_CATEGORY: "Planning", RATE_VERSION: "" });
+  const extra = spec.versions ?? ((spec.planVersion ?? true) ? ["Plan"] : []);
+  for (const v of extra.filter((x) => !/^(public\.)?actual$/i.test(x))) versions.data.members.push(versionMember(v));
   await whenExists(() => fpa("member", versions));
   return { cubeId, modelId };
 }
@@ -246,6 +248,14 @@ export async function upsertPublicMembers(resourceId: string, members: MemberInp
   return fpa("member", body);
 }
 
+/** fpa/model call (getDesignTime, updateDesignTime …). */
+export const fpaModel = (body: Json) => fpa("model", body);
+
+/** contentlib metadata block the modeler sends with updateDesignTime. */
+export function modelUpdateMetadata(): Json {
+  return JSON.parse(readFileSync(TEMPLATE, "utf8"))["createDesignTime:model"].data.metadata;
+}
+
 /** Current model definition as the modeler loads it (recorded: fpa/model getDesignTime). */
 export async function getDesignTime(cubeId: string): Promise<{ cube: Json; parentResId: string; version: number }> {
   const res = await fpa("model", { action: "getDesignTime", data: { resourceId: cubeId, metadata: { contentLibOptions: { name: true, ancestorPath: { name: true }, updateCounter: true, packageId: true } } } });
@@ -303,7 +313,7 @@ export async function addModelDimension(
 }
 
 /** The loaded cube in the shape the modeler sends it back (recorded updateDesignTime, 2026-10-30). */
-function normalizeForUpdate(cube: Json) {
+export function normalizeForUpdate(cube: Json) {
   for (const k of ["cubePrivileges", "descriptions"]) delete cube[k];
   for (const k of ["currencyDimension", "defaultCurrency", "rateSourceType", "repositoryId"]) if (cube[k] == null || cube[k] === "") delete cube[k];
   if (cube.isRemote === false) delete cube.isRemote;
@@ -330,6 +340,38 @@ function normalizeForUpdate(cube: Json) {
     delete cube.translation.status;
   }
   if (cube.planning?.checks && !("maxInitialPrivateVersionSize" in cube.planning.checks)) cube.planning.checks.maxInitialPrivateVersionSize = null;
+}
+
+/**
+ * Currency conversion on a model (recorded from Model Settings → Conversion and the measure's Units & Currencies,
+ * 2026-11-11): cube.capability.ctEnabled, cube.rate = "<tenant package>:<rate table id>", rateSourceType LOCAL,
+ * currencyConversionTimeDimension; measures unitType "CUR" with a fixed currency in measureUnits.
+ */
+export async function setModelCurrency(
+  cubeId: string,
+  opts: { rateTableId: string; measures?: Record<string, string>; timeDimension?: string },
+): Promise<{ rate: string; measures: Record<string, string> }> {
+  const { cube, parentResId, version } = await getDesignTime(cubeId);
+  normalizeForUpdate(cube);
+  const pkg = String(cube.packageName ?? "").split(".").slice(0, 2).join(".");
+  const rate = opts.rateTableId.includes(":") ? opts.rateTableId : `${pkg}:${opts.rateTableId}`;
+  cube.capability = { ...(cube.capability ?? {}), ctEnabled: true };
+  cube.rate = rate;
+  cube.rateSourceType = "LOCAL";
+  cube.currencyConversionTimeDimension = opts.timeDimension ?? cube.planningTimeDimension ?? "Date";
+  const set: Record<string, string> = {};
+  for (const [name, cur] of Object.entries(opts.measures ?? {})) {
+    const m = cube.measures.find((x: Json) => x.name.toLowerCase() === name.toLowerCase());
+    if (!m) throw new Error(`Measure '${name}' not in the model. Available: ${cube.measures.map((x: Json) => x.name).join(", ")}`);
+    if (!/^[A-Z]{3}$/.test(cur)) throw new Error(`'${cur}' is not a currency code (ISO 4217, e.g. EUR)`);
+    m.unitType = "CUR";
+    m.measureUnits = cur;
+    set[m.name] = cur;
+  }
+  Object.assign(cube, { isSample: false, isTemporary: false });
+  const tpl = JSON.parse(readFileSync(TEMPLATE, "utf8"));
+  await fpa("model", { action: "updateDesignTime", data: { resourceId: cubeId, parentResId, options: { batchMode: false }, cube, metadata: tpl["createDesignTime:model"].data.metadata, version } });
+  return { rate, measures: set };
 }
 
 export interface HierarchyNode {
@@ -399,4 +441,49 @@ export async function setHierarchy(
   if (missing.length) throw new Error(`Unknown parents: ${[...new Set(missing)].join(", ")} — add them as nodes (with description)`);
   await whenExists(() => upsertMembers(cubeId, dimension, rows));
   return { created: !exists, nodes: rows.length };
+}
+
+/** Version category from the name: Forecast, Budget, Rolling Forecast, Actuals, else Planning. */
+export function versionCategory(name: string): string {
+  const n = name.toLowerCase();
+  if (/rolling/.test(n)) return "Rolling Forecast";
+  if (/forecast|fc\b|prognose|hochrechnung/.test(n)) return "Forecast";
+  if (/budget/.test(n)) return "Budget";
+  if (/actual|^ist$/.test(n)) return "Actuals";
+  return "Planning";
+}
+
+/**
+ * A public version member with the properties SAC requires (VERSION, CATEGORY …; without them member update answers
+ * 500 "Property VERSION is mandatory" — T07–T11 task 1). Accepts "Forecast" or "public.Forecast".
+ */
+export function versionMember(v: string, description?: string, category?: string): Record<string, string> {
+  const name = v.replace(/^public\./i, "");
+  const cat = category ?? versionCategory(name);
+  return { ID: `public.${name}`, _DESCRIPTION: description ?? name, VERSION: name, CATEGORY: cat, CURRENCY_CONVERSION_CATEGORY: cat, RATE_VERSION: "" };
+}
+
+/**
+ * Expose a Seamless planning model's data foundation as a fact table in its SAP Datasphere space (Modeler → Model →
+ * Exposure in SAP Datasphere → Edit, recorded 2026-11-30): updateDesignTime with
+ * cube.repositoryExposedObject = {businessName, technicalName}; without it the model shows "Not exposed".
+ */
+export async function exposeModelInDatasphere(cubeId: string, opts: { expose?: boolean; businessName?: string; technicalName?: string } = {}): Promise<Json> {
+  const { cube, parentResId, version } = await getDesignTime(cubeId);
+  if (!cube.repositoryId?.spaceId) throw new Error(`${cube.name} stores its data in SAC, not in a Datasphere space — only Seamless planning models can be exposed`);
+  const expose = opts.expose ?? true;
+  const before = cube.repositoryExposedObject ?? null;
+  const technicalName = (opts.technicalName ?? before?.technicalName ?? cube.name).replace(/[^A-Za-z0-9_]/g, "_");
+  const businessName = opts.businessName ?? before?.businessName ?? cube.shortDescription ?? cube.name;
+  if (expose && before?.technicalName === technicalName && before?.businessName === businessName)
+    return { model: cube.name, exposed: true, space: cube.repositoryId.spaceId, ...before, note: "already exposed" };
+  if (!expose && !before) return { model: cube.name, exposed: false, note: "was not exposed" };
+  normalizeForUpdate(cube);
+  if (expose) cube.repositoryExposedObject = { businessName, technicalName };
+  else delete cube.repositoryExposedObject;
+  Object.assign(cube, { isSample: false, isTemporary: false });
+  await fpaModel({ action: "updateDesignTime", data: { resourceId: cubeId, parentResId, options: { batchMode: false }, cube, metadata: modelUpdateMetadata(), version } });
+  const check = (await getDesignTime(cubeId)).cube.repositoryExposedObject ?? null;
+  if (expose && !check) throw new Error(`SAC saved ${cube.name}, but it is still not exposed`);
+  return { model: cube.name, exposed: Boolean(check), space: cube.repositoryId.spaceId, ...(check ?? {}) };
 }

@@ -76,3 +76,21 @@ export async function listDesignAssets(): Promise<{ themes: DesignAsset[]; templ
     composites: rank(stories.filter((x) => x.resourceSubtype === "COMPOSITE").map((x) => toAsset(x, "composite"))),
   };
 }
+
+/**
+ * Find a theme/template/composite by id or name, forgiving about case and a version suffix
+ * ("Horizon Template" → "Horizon Template (2.0.1)") as long as the match is unique.
+ */
+export function findAsset(list: DesignAsset[], nameOrId: string, kind = "Asset"): DesignAsset {
+  const lc = nameOrId.trim().toLowerCase();
+  const exact = list.find((x) => x.resourceId === nameOrId || x.name === nameOrId) ?? list.find((x) => x.name.toLowerCase() === lc);
+  if (exact) return exact;
+  const prefix = list.filter((x) => x.name.toLowerCase().startsWith(lc));
+  if (prefix.length === 1) return prefix[0];
+  // several versions of the same thing ("Horizon Template (2.0.1)", "(3.0.0)"): the highest version
+  const base = (n: string) => n.replace(/\s*\(\d+(?:\.\d+)*\)\s*$/, "").toLowerCase();
+  if (prefix.length > 1 && prefix.every((x) => version(x.name) && base(x.name) === base(prefix[0].name)))
+    return [...prefix].sort((a, b) => cmpVersion(version(a.name), version(b.name)))[0];
+  const names = (prefix.length ? prefix : list).map((x) => x.name).join(", ");
+  throw new Error(prefix.length ? `${kind} '${nameOrId}' is ambiguous: ${names}` : `${kind} '${nameOrId}' not found. Available: ${names}`);
+}

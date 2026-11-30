@@ -1,6 +1,6 @@
 {
   "name": "sac-workbench-mcp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Unofficial MCP server for SAP Analytics Cloud: stories, charts, themes, planning models and data through the SAC web session and public REST APIs. Not affiliated with or supported by SAP; uses undocumented interfaces that may change with any SAC update.",
   "license": "MIT",
   "author": "Rafael Sachs",

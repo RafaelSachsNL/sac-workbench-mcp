@@ -4,16 +4,21 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { sacGet, sacPost } from "../auth/sac-client.js";
+import { sacGet } from "../auth/sac-client.js";
 import { getConfig, toolSuccess, toolError } from "./_helpers.js";
+import { browser } from "../browser/session.js";
+import { config } from "../config.js";
+import { executeMultiAction, previewMultiAction } from "../story/planeffect.js";
 
 export function registerMultiActionTools(server: McpServer): void {
   // ── POST /api/v1/multiActions/<id>/executions ───────────────────
   server.tool(
     "sac_multi_action_execute",
-    "Execute a multi action. ID format: <packageId>:<objectId>. Body requires parameterValues array (empty if none).",
+    `Run a multi action and (default) wait until it has finished, then show what changed per target version (totals
+per measure and year before → after). Check its steps first with sac_multiaction_get (does a step publish?) and ask
+the user before running one that publishes. multiAction: name, id or package:id.`,
     {
-      multiActionId: z.string().describe("ID as packageId:objectId, e.g. t.TEST:CEEFOKMRUKJBY5BN47F1NS2L8G"),
+      multiActionId: z.string().describe("Name, id or packageId:objectId (e.g. t.TEST:CEEFOKMRUKJBY5BN47F1NS2L8G)"),
       parameterValues: z.array(
         z.object({
           parameterId: z.string().describe("Parameter ID"),
@@ -26,20 +31,26 @@ export function registerMultiActionTools(server: McpServer): void {
           ]),
         }),
       ).optional().default([]).describe("Parameters array, empty [] if none required"),
+      wait: z.boolean().optional().describe("Wait for the end and report the effect (default true)"),
+      dryRun: z.boolean().optional().describe("Preview: run the steps on temporary private copies of the target versions and show the effect — nothing changes"),
+      timeoutSeconds: z.number().int().min(10).max(1800).optional(),
       allowalteration: z.boolean().optional().describe("Must be true to execute"),
     },
-    async ({ multiActionId, parameterValues, allowalteration }) => {
+    async ({ multiActionId, parameterValues, wait, timeoutSeconds, dryRun, allowalteration }) => {
+      if (dryRun) {
+        try {
+          await browser.ensureLoggedIn({ headless: config.headless, timeoutMs: 30_000 });
+          return toolSuccess(await previewMultiAction(multiActionId));
+        } catch (err) {
+          return toolError(err);
+        }
+      }
       if (!allowalteration) {
         return toolError("Security Requirement: This operation changes data. Please confirm by calling again with 'allowalteration=true'.");
       }
       try {
-        const cfg = getConfig();
-        const result = await sacPost(
-          cfg,
-          `/api/v1/multiActions/${multiActionId}/executions`,
-          { parameterValues },
-        );
-        return toolSuccess(result);
+        await browser.ensureLoggedIn({ headless: config.headless, timeoutMs: 30_000 });
+        return toolSuccess(await executeMultiAction({ multiAction: multiActionId, parameterValues, wait, timeoutSeconds }));
       } catch (err) {
         return toolError(err);
       }

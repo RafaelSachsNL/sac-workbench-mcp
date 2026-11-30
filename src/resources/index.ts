@@ -42,7 +42,7 @@ export function registerResources(server: McpServer): void {
             text: JSON.stringify(
               {
                 name: "sac-workbench-mcp",
-                version: "0.3.0",
+                version: "0.4.0",
                 status: "running",
               },
               null,

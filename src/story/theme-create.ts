@@ -9,7 +9,7 @@
 import { randomUUID } from "node:crypto";
 import { contentlib } from "./content.js";
 import { mergeCss } from "./css-validate.js";
-import { listDesignAssets } from "./assets.js";
+import { findAsset, listDesignAssets } from "./assets.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Json = any;
@@ -156,8 +156,7 @@ export function setStoryTheme(content: Json, theme: { resourceId: string; versio
  * captured profile in templates/themes. Returns the theme's name.
  */
 export async function applyThemeResource(content: Json, nameOrId: string): Promise<string> {
-  const t = (await listDesignAssets()).themes.find((x) => x.resourceId === nameOrId || x.name === nameOrId);
-  if (!t) throw new Error(`Theme '${nameOrId}' not found`);
+  const t = findAsset((await listDesignAssets()).themes, nameOrId, "Theme");
   const meta = (await contentlib("getResourceEx", { resourceId: t.resourceId, metadata: { name: true, packageId: true, updateCounter: true } }).catch(() => ({}))) as {
     updateCounter?: number;
     packageId?: string;

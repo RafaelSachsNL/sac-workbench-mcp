@@ -148,7 +148,7 @@ export function addDataActionObject(content: Json, opts: { name: string; dataAct
       trigger: {
         triggerName: "",
         triggerDescription: "",
-        planningSequenceId: `PLANNINGSEQUENCE:${opts.tenantPackage}:${opts.dataActionId}`,
+        planningSequenceId: `PLANNINGSEQUENCE:${opts.dataActionId.includes(":") ? opts.dataActionId : `${opts.tenantPackage}:${opts.dataActionId}`}`,
         autoRunInBackground: false,
         executionSettings: {
           currency: "defaultCurrency",
@@ -158,6 +158,53 @@ export function addDataActionObject(content: Json, opts: { name: string; dataAct
         },
         parameters: [{ id: { displayKey: "TargetVersion" }, value: { memberId: opts.targetVersion, hierarchyName: null }, inputType: "FIXED", useDesignerValue: false }],
       },
+    },
+  });
+  app.app.names[instanceId] = opts.name;
+}
+
+/**
+ * Startup scripts and viewport loading: with viewport loading (default for new stories, `viewportLoadingEnabled`
+ * missing) a widget below the visible area is only created when the user scrolls to it, and `<widget>.getDataSource()`
+ * in onInitialization waits for that — the rest of the script (including filters on visible widgets) runs only after
+ * scrolling. Measured on T06 (1600×1000: start filter never applied; 1600×3200 or after scrolling: applied).
+ * Turning viewport loading off keeps "load invisible widgets in background" and lets the script run at once.
+ * Returns a note when it changed the story.
+ */
+export function ensureStartupScriptsRun(content: Json): string | undefined {
+  const app = appEntity(content).app ?? {};
+  const startup = Object.values(app.events ?? {}).some((ev: Json) => ["onInitialization", "onActive"].some((k) => String(ev?.[k] ?? "").trim()));
+  if (!startup) return undefined;
+  const story = content.entities.find((e: Json) => e?.type === "story");
+  if (!story?.data || story.data.viewportLoadingEnabled === false) return undefined;
+  story.data.viewportLoadingEnabled = false;
+  app.loadInvisibleWidgets ??= "inBackground";
+  return "Viewport loading turned off (story setting): otherwise getDataSource() of widgets below the visible area blocks the startup script until the user scrolls. Invisible widgets still load in the background.";
+}
+
+/**
+ * Multi action as scripting object (Outline → Scripting → Multi Actions), recorded 2026-11-11:
+ * appEntity.multiActionGadgets [{instanceId [{"multiActionGadget":uuid}], payload {taskType MULTI_ACTIONS,
+ * taskMetadata [selectedMultiActionsId MULTIACTIONS:<pkg>:<id>, description, autoRunInBackground, runInLightMode]}}].
+ * Scripts run it with <name>.execute(). Whether it publishes is decided by the multi action's own steps.
+ */
+export function addMultiActionObject(content: Json, opts: { name: string; multiActionId: string; tenantPackage: string; runInBackground?: boolean }) {
+  if ([...outlineNames(content).values()].some((n) => n.name === opts.name)) throw new Error(`Name '${opts.name}' is already used`);
+  const app = appEntity(content);
+  const instanceId = JSON.stringify([{ multiActionGadget: randomUUID() }]);
+  (app.multiActionGadgets ??= []).push({
+    instanceId,
+    payload: {
+      id: "",
+      name: "",
+      taskType: "MULTI_ACTIONS",
+      taskMetadata: [
+        { name: "selectedMultiActionsId", value: `MULTIACTIONS:${opts.tenantPackage}:${opts.multiActionId}` },
+        { name: "description", value: "" },
+        { name: "autoRunInBackground", value: opts.runInBackground ? "true" : "" },
+        { name: "runInLightMode", value: "" },
+      ],
+      taskFields: [],
     },
   });
   app.app.names[instanceId] = opts.name;

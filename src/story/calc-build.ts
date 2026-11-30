@@ -8,6 +8,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { ensureCalcEntity } from "./calculations.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Json = any;
@@ -28,12 +29,7 @@ const FORMAT = {
   showSignAs: "Default",
 };
 
-function calcEntity(content: Json): Json {
-  let e = content.entities.find((x: Json) => x.type === "calculation");
-  if (!e) throw new Error("Story has no calculation entity");
-  e.entities ??= [];
-  return e;
-}
+const calcEntity = ensureCalcEntity;
 
 function register(content: Json, id: string) {
   const story = content.entities.find((e: Json) => e.type === "story");

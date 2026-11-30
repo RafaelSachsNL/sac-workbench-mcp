@@ -30,28 +30,35 @@ export const calculation = (id: string, name: string): MeasureOperand => ({
   caption: name,
 });
 
-export function addMeasureVariance(content: Json, widgetName: string, a: MeasureOperand, b: MeasureOperand) {
+export type VarianceType = "absolute" | "percentage";
+
+/**
+ * Add a variance A − B (absolute) and/or (A − B) / |B| (percentage). Percentage recorded from SAC stories (IBCS work,
+ * 2026): calculation type "percentage" with isAbsBasePercentage, query member CalculationType
+ * "percentageWithAbsoluteBaseDivideByBase".
+ */
+export function addMeasureVariance(content: Json, widgetName: string, a: MeasureOperand, b: MeasureOperand, types: VarianceType[] = ["absolute"]) {
   const viz = findRegistryWidget(content, widgetName).definition?.vizDefinition;
   if (!viz?.ffQuery) throw new Error(`'${widgetName}' is not a chart widget`);
-  const calcId = randomUUID();
+  if (!types.length) types = ["absolute"];
   const varId = randomUUID();
+  const calcIds = types.map(() => randomUUID());
+  const pct = types.includes("percentage");
 
   viz.variances = [
     ...(viz.variances ?? []),
     {
       id: varId,
-      calculations: [
-        {
-          id: JSON.stringify([{ calculationId: calcId }]),
-          varianceId: varId,
-          base: { measureId: b.ref },
-          reference: { measureId: a.ref },
-          nullHandling: "null",
-          calculationType: "absolute",
-          isAbsBasePercentage: false,
-        },
-      ],
-      calculationType: ["absolute"],
+      calculations: types.map((type, i) => ({
+        id: JSON.stringify([{ calculationId: calcIds[i] }]),
+        varianceId: varId,
+        base: { measureId: b.ref },
+        reference: { measureId: a.ref },
+        nullHandling: "null",
+        calculationType: type,
+        isAbsBasePercentage: pct,
+      })),
+      calculationType: types,
       base: { isAllMeasure: false, measureId: b.ref, measureCaption: b.caption },
       reference: { isAllMeasure: false, measureId: a.ref, measureCaption: a.caption },
       invertColors: false,
@@ -60,9 +67,10 @@ export function addMeasureVariance(content: Json, widgetName: string, a: Measure
       nullHandling: "null",
       axisLabel: "",
       viewType: "classic",
-      signType: "Default",
+      signType: pct ? "+ / -" : "Default",
       percentagePointUnit: "",
       dateModified: Date.now(),
+      ...(pct ? { isAbsBasePercentage: true } : {}),
     },
   ];
   (viz.properties ??= {}).dataLabelVariance ??= { visible: false };
@@ -72,41 +80,67 @@ export function addMeasureVariance(content: Json, widgetName: string, a: Measure
 
   const measureDim = viz.ffQuery.DimensionsRepo?.Elements?.find((e: Json) => e.Name === "CustomDimension1");
   if (!measureDim) throw new Error("Measure dimension not found in the widget query");
-  (measureDim.MembersRepo ??= []).push({
-    AutoSignFlip: true,
-    BaseMeasureName: b.member,
-    CType: "Variance",
-    CalculationType: "absolute",
-    ComponentTags: [{ KEY: "nonShareableCalcType", VALUE: "variance" }],
-    Description: calcId,
-    ExceptionsRepo: { CType: "Exceptions", ComponentTags: [{ KEY: "nonShareableCalcType", VALUE: "variance" }] },
-    FlattenBaseFilter: true,
-    FlattenReferenceFilter: true,
-    MemberType: "VarianceMeasure",
-    Name: calcId,
-    NullHandling: "nullAsNullReferenceMinusBase",
-    NumericScale: 7,
-    ReferenceMeasureName: a.member,
-    ShowMixedUnitCurrency: false,
-    Visibility: "Visible",
-  });
-  (measureDim.OrderedStructureMemberNames ??= []).push(calcId);
-
-  // the measure filter of the chart selects the plotted measures; the variance member must be selected too
+  // the measure filter of the chart selects the plotted measures; the variance members must be selected too
   const measureFilter = (viz.ffQuery.FilterRepo?.DynamicFilter?.FilterRoot?.SubSelections ?? []).find(
     (s: Json) => s.FieldName === "[Measures].[Measures]",
   );
   if (!measureFilter) throw new Error("Measure filter not found in the widget query");
-  measureFilter.Elements.push({
-    CType: "FilterOperation",
-    Comparison: "=",
-    Exactness: 0,
-    FieldName: "[Measures].[Measures]",
-    HasDepth: false,
-    HasLevelOffset: false,
-    Id: randomUUID(),
-    IsExcluding: false,
-    Values: [{ Value: calcId, ValueType: "String" }],
+  types.forEach((type, i) => {
+    const calcId = calcIds[i];
+    (measureDim.MembersRepo ??= []).push({
+      AutoSignFlip: true,
+      BaseMeasureName: b.member,
+      CType: "Variance",
+      CalculationType: type === "percentage" ? "percentageWithAbsoluteBaseDivideByBase" : "absolute",
+      ComponentTags: [{ KEY: "nonShareableCalcType", VALUE: "variance" }],
+      Description: calcId,
+      ExceptionsRepo: { CType: "Exceptions", ComponentTags: [{ KEY: "nonShareableCalcType", VALUE: "variance" }] },
+      FlattenBaseFilter: true,
+      FlattenReferenceFilter: true,
+      MemberType: "VarianceMeasure",
+      Name: calcId,
+      NullHandling: "nullAsNullReferenceMinusBase",
+      NumericScale: 7,
+      ReferenceMeasureName: a.member,
+      ShowMixedUnitCurrency: false,
+      Visibility: "Visible",
+    });
+    (measureDim.OrderedStructureMemberNames ??= []).push(calcId);
+    measureFilter.Elements.push({
+      CType: "FilterOperation",
+      Comparison: "=",
+      Exactness: 0,
+      FieldName: "[Measures].[Measures]",
+      HasDepth: false,
+      HasLevelOffset: false,
+      Id: randomUUID(),
+      IsExcluding: false,
+      Values: [{ Value: calcId, ValueType: "String" }],
+    });
   });
-  return { varianceId: varId, calculationId: calcId };
+  return { varianceId: varId, calculationIds: calcIds };
+}
+
+/**
+ * Variance colours of a story: a theme setting (tile.viz → setting.varianceColor), applied to the story's own copy of
+ * its theme (storyWideSettings["story.theme"]). Returns the colours before.
+ */
+export function setStoryVarianceColors(content: Json, positive: string, negative: string): { before?: Json } {
+  const story = content.entities.find((e: Json) => e?.type === "story")?.data;
+  const copy = story?.storyWideSettings?.["story.theme"];
+  let before: Json;
+  let found = false;
+  for (const list of [copy?.applyToExisting, copy?.applyToNew])
+    for (const grp of list ?? [])
+      if (grp?.id === "sap.fpa.story.theme.tile.viz")
+        for (const p of grp.preferences ?? [])
+          if (p?.type === "sap.lumira.story.setting.varianceColor") {
+            const s = (p.settings ??= {});
+            before ??= s.varianceColors?.value;
+            s.varianceColors = { value: { ...(s.varianceColors?.value ?? {}), positiveColor: positive, negativeColor: negative, nullZeroColor: positive } };
+            found = true;
+          }
+  if (!found) throw new Error("The story has no theme copy with variance colours — apply a theme first (sac_story_apply_theme)");
+  if (copy) copy.lastModified = Date.now();
+  return { before };
 }

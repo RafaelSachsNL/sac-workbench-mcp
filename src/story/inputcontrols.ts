@@ -11,6 +11,7 @@
  * Show/Hide → Header Icon is display.iconHidden.
  */
 
+import { laneOf, nextFreeRow, placeInLane } from "./lane.js";
 import { randomUUID } from "node:crypto";
 import { appEntity, dropPersistedQueries, outlineNames } from "./content.js";
 import { containerLayout, type Position } from "./fragments.js";
@@ -95,6 +96,10 @@ export function datasetIdOf(content: Json): string {
 }
 
 export function addInputControl(content: Json, opts: InputControlOptions): { widgetId: string } {
+  // the control sits on the page; SAC's filter bar would otherwise open on load in view mode and widen the page
+  // (T15 task 11: 292 px off screen)
+  const storyData = content.entities.find((e: Json) => e?.type === "story")?.data;
+  if (storyData) storyData.filterBarSettings = { layoutType: "vertical", runtimeToolbarEnabled: true, ...(storyData.filterBarSettings ?? {}), runtimeVisibility: "hidden" };
   const names = appEntity(content).app.names as Record<string, string>;
   if ([...outlineNames(content).values()].some((n) => n.name === opts.outlineName)) throw new Error(`Name '${opts.outlineName}' is already used`);
   const { page, layout, unit } = containerLayout(content, opts.container);
@@ -121,6 +126,9 @@ export function addInputControl(content: Json, opts: InputControlOptions): { wid
     datasets: [],
   });
   (page.content.uqmPageFilters ??= []).push(opts.range ? rangeFilter(datasetId, filterId, opts) : memberFilter(datasetId, filterId, opts));
+  // responsive lane without a position: below everything instead of over the title
+  const lane = unit === "grid" ? laneOf(content, widgetId) : undefined;
+  if (lane) placeInLane(content, lane, widgetId, opts.position?.top === undefined ? { top: nextFreeRow(lane, widgetId) } : {}, opts.position?.top !== undefined);
   dropPersistedQueries(content);
   names[JSON.stringify([{ story: "storyID" }, { PageInputControlWidget: widgetId }])] = opts.outlineName;
   return { widgetId };

@@ -159,6 +159,12 @@ class BrowserSession {
     });
 
     this.page = this.ctx.pages()[0] ?? (await this.ctx.newPage());
+    // "Ask before closing a tab if data isn't published" (story setting) raises a beforeunload dialog; Playwright
+    // dismisses dialogs by default, which keeps the page — accept it so loading the next story works (nothing is
+    // published, the changes stay on the model)
+    const acceptUnload = (p: Page) => p.on("dialog", (d) => void (d.type() === "beforeunload" ? d.accept() : d.dismiss()).catch(() => undefined));
+    for (const p of this.ctx.pages()) acceptUnload(p);
+    this.ctx.on("page", acceptUnload);
     await this.page.goto(base + "/sap/fpa/ui/app.html", { waitUntil: "domcontentloaded" }).catch(() => undefined);
   }
 
@@ -303,6 +309,40 @@ class BrowserSession {
     return { status: res.status, headers: res.headers, body: parsed };
   }
 
+  /** GET a binary file through the logged-in page (e.g. a workbook download); body as Buffer. */
+  async downloadBinary(path: string): Promise<{ status: number; contentType: string; disposition: string; data: Buffer }> {
+    await this.ensureLoggedIn({ headless: config.headless, timeoutMs: 30_000 });
+    const url = path.startsWith("http") ? path : requireUrl() + (path.startsWith("/") ? path : "/" + path);
+    const r = await this.page!.evaluate(async (u) => {
+      const res = await fetch(u, { credentials: "include", headers: { "X-Requested-With": "XMLHttpRequest" } });
+      const buf = new Uint8Array(await res.arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+      return { status: res.status, contentType: res.headers.get("content-type") ?? "", disposition: res.headers.get("content-disposition") ?? "", b64: btoa(bin) };
+    }, url);
+    return { status: r.status, contentType: r.contentType, disposition: r.disposition, data: Buffer.from(r.b64, "base64") };
+  }
+
+  /**
+   * SAC asks "Do you want to publish all data changes before leaving the story?" (Publish and Leave / Leave / Cancel)
+   * when a story with unpublished planning changes is left — the dialog blocks the next story load and every click.
+   * Press "Leave": the changes stay on the model unpublished (never "Publish and Leave"). Returns true if it was there.
+   */
+  private async leaveUnpublishedDialog(page: Page, waitMs = 1500): Promise<boolean> {
+    // a real (Playwright) click — UI5 buttons ignore a DOM element.click()
+    const leave = page.locator('[role="dialog"]', { hasText: /before leaving/i }).getByRole("button", { name: "Leave", exact: true });
+    const t0 = Date.now();
+    do {
+      if (await leave.isVisible().catch(() => false)) {
+        await leave.click({ timeout: 5_000 }).catch(() => undefined);
+        await page.waitForTimeout(1500);
+        return true;
+      }
+      await page.waitForTimeout(250);
+    } while (Date.now() - t0 < waitMs);
+    return false;
+  }
+
   /** Evaluate arbitrary JS in the SAC page (access to sap.* UI5/FPA runtime objects). */
   async evaluate(expression: string): Promise<unknown> {
     await this.ensureLoggedIn({ headless: config.headless, timeoutMs: 30_000 });
@@ -333,28 +373,46 @@ class BrowserSession {
    * Open a story in view mode and collect what goes wrong at runtime: script errors (console), uncaught page errors and
    * the error/warning notifications SAC shows. Resolves after the page has been quiet for `quietMs` or `timeoutMs`.
    */
-  async runStory(storyId: string, opts: { mode?: "view" | "edit" | "present"; timeoutMs?: number; quietMs?: number } = {}): Promise<{
+  async runStory(
+    storyId: string,
+    opts: { mode?: "view" | "edit" | "present"; timeoutMs?: number; quietMs?: number; click?: string[] } = {},
+  ): Promise<{
     console: { type: string; text: string }[];
     pageErrors: string[];
     notifications: string[];
     loadMs: number;
+    clicks?: { widgetId: string; ok: boolean; detail?: string; console: { type: string; text: string }[]; pageErrors: string[]; planningCalls?: { url: string; request: string; status: number; response: string }[] }[];
   }> {
     await this.ensureLoggedIn({ headless: config.headless, timeoutMs: 30_000 });
     const page = this.activePage();
     const consoleMsgs: { type: string; text: string }[] = [];
     const pageErrors: string[] = [];
     let lastActivity = Date.now();
-    const onConsole = (m: { type(): string; text(): string }) => {
-      if (m.type() === "error" || m.type() === "warning" || /script/i.test(m.text())) consoleMsgs.push({ type: m.type(), text: m.text().slice(0, 1000) });
-    };
+    // all messages are kept; the load phase reports errors, warnings and script messages, a click also its plain logs
+    const onConsole = (m: { type(): string; text(): string }) => consoleMsgs.push({ type: m.type(), text: m.text().slice(0, 1000) });
+    const relevant = (m: { type: string; text: string }) => m.type === "error" || m.type === "warning" || /script/i.test(m.text);
     const onError = (e: Error) => pageErrors.push(String(e?.message ?? e).slice(0, 1000));
-    const onResponse = () => (lastActivity = Date.now());
+    // planning actions started by a click (data action / multi action runs): request and answer, for the click report
+    const planningCalls: { url: string; request: string; status: number; response: string }[] = [];
+    const onResponse = (r: { url(): string; status(): number; text(): Promise<string>; request(): { postData(): string | null } }) => {
+      lastActivity = Date.now();
+      const url = r.url();
+      if (!/objectmgr|multiActions|dataActions|planningsequence|multiaction/i.test(url)) return;
+      const post = r.request().postData() ?? "";
+      if (!/MULTIACTION|PLANNINGSEQUENCE|execut|Execution/i.test(url + post)) return;
+      if (/readObject|searchAllResources|getParameter|validate/i.test(post)) return;
+      const entry = { url: url.replace(/^https?:\/\/[^/]+/, "").slice(0, 200), request: post.slice(0, 600), status: r.status(), response: "" };
+      planningCalls.push(entry);
+      r.text().then((x) => (entry.response = x.slice(0, 1500))).catch(() => undefined);
+    };
     page.on("console", onConsole);
     page.on("pageerror", onError);
     page.on("response", onResponse);
     const t0 = Date.now();
     try {
       await page.goto(requireUrl() + "/sap/fpa/ui/app.html#/home", { waitUntil: "domcontentloaded" });
+      // a story left with unpublished changes keeps the app on it behind the "Publish Data" dialog → Leave
+      if (await this.leaveUnpublishedDialog(page, 5000)) await page.goto(requireUrl() + "/sap/fpa/ui/app.html#/home", { waitUntil: "domcontentloaded" });
       await page.waitForTimeout(2000);
       // the app survives the hash change, and so do the message strips of stories checked before → close them
       // (a reload instead adds boot noise and cancels the home page's queries)
@@ -374,6 +432,33 @@ class BrowserSession {
       const quiet = opts.quietMs ?? 8_000;
       lastActivity = Date.now();
       while (Date.now() - t0 < timeout && Date.now() - lastActivity < quiet) await page.waitForTimeout(500);
+      // the dialog can also come up late, over the story — it would swallow every click
+      if (opts.click?.length) await this.leaveUnpublishedDialog(page, 500);
+      // click test: press the widgets (buttons) in order and collect what their scripts log or throw
+      const loadEnd = consoleMsgs.length;
+      const clicks = [];
+      for (const widgetId of opts.click ?? []) {
+        const c0 = consoleMsgs.length;
+        const e0 = pageErrors.length;
+        const p0 = planningCalls.length;
+        const el = page.locator(`[data-sap-widget-id="${widgetId}"]`).first();
+        let ok = true;
+        let detail: string | undefined;
+        try {
+          await el.scrollIntoViewIfNeeded({ timeout: 10_000 });
+          await (await el.locator("button").count() ? el.locator("button").first() : el).click({ timeout: 10_000 });
+          lastActivity = Date.now();
+          const tc = Date.now();
+          while (Date.now() - tc < 30_000 && Date.now() - lastActivity < 3_000) await page.waitForTimeout(300);
+        } catch (e) {
+          ok = false;
+          detail = String((e as Error)?.message ?? e).split("\n")[0].slice(0, 300);
+        }
+        const cons = consoleMsgs.slice(c0).filter((m) => m.type === "error" || m.type === "log");
+        const errs = pageErrors.slice(e0);
+        const calls = planningCalls.slice(p0);
+        clicks.push({ widgetId, ok: ok && !cons.some((m) => m.type === "error") && !errs.length, ...(detail ? { detail } : {}), console: cons, pageErrors: errs, ...(calls.length ? { planningCalls: calls } : {}) });
+      }
       const notifications = await page
         .evaluate(() =>
           [...document.querySelectorAll('[role="alert"], .sapMMessageStrip, .sapMMessageToast, [class*="MessageStrip"], [class*="Toast"]')]
@@ -381,11 +466,118 @@ class BrowserSession {
             .filter(Boolean),
         )
         .catch(() => [] as string[]);
-      return { console: consoleMsgs, pageErrors, notifications: [...new Set(notifications)], loadMs: lastActivity - t0 };
+      return { console: consoleMsgs.slice(0, loadEnd).filter(relevant), pageErrors, notifications: [...new Set(notifications)], loadMs: lastActivity - t0, ...(clicks.length ? { clicks } : {}) };
     } finally {
       page.off("console", onConsole);
       page.off("pageerror", onError);
       page.off("response", onResponse);
+    }
+  }
+
+  /**
+   * Load a story and collect the result sets its widgets get (InA GetResponse / GetNextAsyncResponse). Every widget
+   * query carries ClientInfo.Context.WidgetId, several widgets are batched in one call (async batches answer later under
+   * their BatchId). Returns the last grid per widget id — exactly what the widgets show, with all filters applied.
+   */
+  async storyData(storyId: string, opts: { mode?: "view" | "edit"; timeoutMs?: number; quietMs?: number; waitFor?: string[] } = {}): Promise<Map<string, unknown>> {
+    await this.ensureLoggedIn({ headless: config.headless, timeoutMs: 30_000 });
+    const page = this.activePage();
+    const grids = new Map<string, unknown>();
+    // query instance → widget: responses of a batch come back in any order, each with the DataSource.InstanceId of
+    // its query (recorded 2026-11-13; positional matching mixed up KPIs and charts)
+    const widgetOf = new Map<string, string[]>();
+    let lastActivity = Date.now();
+    const collect = (o: unknown) => {
+      if (Array.isArray(o)) o.forEach(collect);
+      else if (o && typeof o === "object") {
+        const r = o as Record<string, any>;
+        const ids = r.ClientInfo?.Context?.WidgetId;
+        const inst = r.Analytics?.DataSource?.InstanceId;
+        // SAC shares one query between widgets with the same definition: ClientInfo lists all of them
+        if (Array.isArray(ids) && inst && r.Analytics?.Definition) widgetOf.set(String(inst), ids.map(String));
+        for (const v of Object.values(r)) if (v && typeof v === "object") collect(v);
+      }
+    };
+    const results = (o: any, out: any[] = []): any[] => {
+      if (Array.isArray(o)) o.forEach((x) => results(x, out));
+      else if (o && typeof o === "object") {
+        if (o.Grids && o.DataSource?.InstanceId) out.push(o);
+        else for (const v of Object.values(o)) if (v && typeof v === "object") results(v, out);
+      }
+      return out;
+    };
+    const onResponse = async (r: { url(): string; json(): Promise<any>; request(): { method(): string; postData(): string | null } }) => {
+      lastActivity = Date.now();
+      if (!/\/ina\/service\/v2\/(GetResponse|GetNextAsyncResponse)/.test(r.url()) || r.request().method() !== "POST") return;
+      try {
+        collect(JSON.parse(r.request().postData() ?? "{}"));
+        for (const x of results(await r.json())) {
+          if (x.Grids?.length) for (const w of widgetOf.get(String(x.DataSource.InstanceId)) ?? []) grids.set(w, x.Grids[0]);
+        }
+      } catch {
+        /* not JSON */
+      }
+    };
+    page.on("response", onResponse as never);
+    const t0 = Date.now();
+    // viewport loading: widgets below the visible area only query when scrolled into view — use a tall window
+    await page.setViewportSize({ width: 1600, height: 4000 });
+    try {
+      // a story that is already open would only change the hash (no reload, no queries to capture — T15: "no data
+      // received" after inspect/check_runtime): leave the app first so the story loads fresh
+      await page.goto("about:blank").catch(() => undefined);
+      await page.goto(`${requireUrl()}/sap/fpa/ui/app.html#/story2&/s2/${storyId}/?mode=${opts.mode ?? "view"}`, { waitUntil: "domcontentloaded" });
+      const timeout = opts.timeoutMs ?? 120_000;
+      const quiet = opts.quietMs ?? 8_000;
+      lastActivity = Date.now();
+      // named widgets: wait until each has its result (Datasphere can answer after a quiet phase — T17); else until quiet
+      const pending = () => (opts.waitFor ?? []).some((w) => !grids.has(w));
+      while (Date.now() - t0 < timeout && (Date.now() - lastActivity < quiet || pending())) await page.waitForTimeout(500);
+      return grids;
+    } finally {
+      page.off("response", onResponse as never);
+      await page.setViewportSize({ width: 1362, height: 762 }).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Open any app page (e.g. a Data Analyzer insight) and collect the InA result grids it receives, newest per query
+   * instance. For pages without widget ids in their queries.
+   */
+  async pageGrids(path: string, opts: { timeoutMs?: number; quietMs?: number } = {}): Promise<unknown[]> {
+    await this.ensureLoggedIn({ headless: config.headless, timeoutMs: 30_000 });
+    const page = this.activePage();
+    const grids = new Map<string, unknown>();
+    let lastActivity = Date.now();
+    const results = (o: any, out: any[] = []): any[] => {
+      if (Array.isArray(o)) o.forEach((x) => results(x, out));
+      else if (o && typeof o === "object") {
+        // the Data Analyzer answers single queries without DataSource.InstanceId
+        if (o.Grids) out.push(o);
+        else for (const v of Object.values(o)) if (v && typeof v === "object") results(v, out);
+      }
+      return out;
+    };
+    const onResponse = async (r: { url(): string; json(): Promise<any>; request(): { method(): string } }) => {
+      lastActivity = Date.now();
+      if (!/\/ina\/service\/v2\/(GetResponse|GetNextAsyncResponse)/.test(r.url()) || r.request().method() !== "POST") return;
+      try {
+        // keep every answer: the analyzer sends the table and helper queries under the same instance id
+        for (const x of results(await r.json())) if (x.Grids?.length) grids.set(`#${grids.size}`, x.Grids[0]);
+      } catch {
+        /* not JSON */
+      }
+    };
+    page.on("response", onResponse as never);
+    const t0 = Date.now();
+    try {
+      await page.goto("about:blank").catch(() => undefined);
+      await page.goto(`${requireUrl()}${path}`, { waitUntil: "domcontentloaded" });
+      lastActivity = Date.now();
+      while (Date.now() - t0 < (opts.timeoutMs ?? 90_000) && (Date.now() - lastActivity < (opts.quietMs ?? 8_000) || !grids.size)) await page.waitForTimeout(500);
+      return [...grids.values()];
+    } finally {
+      page.off("response", onResponse as never);
     }
   }
 
@@ -396,7 +588,7 @@ class BrowserSession {
    */
   async inspectStory(
     storyId: string,
-    opts: { widths: number[]; height?: number; mode?: "view" | "present"; widget?: string; hover?: boolean },
+    opts: { widths: number[]; height?: number; mode?: "view" | "present"; widget?: string; hover?: boolean; page?: boolean },
   ): Promise<{ width: number; issues: { widgetId: string; kind: string; detail: string }[]; errors: unknown; png?: Buffer }[]> {
     const page = () => this.activePage();
     const out = [];
@@ -449,6 +641,75 @@ class BrowserSession {
               found.push({ widgetId: w.getAttribute("data-sap-widget-id")!, kind: "overhang", detail: `${Math.round(over)}px outside ${parent.getAttribute("data-sap-widget-id")}` });
           }
         }
+        // what SAC writes into a widget when it cannot show it (e.g. duplicate dimension bindings, broken query)
+        const errorText = /unable to fetch data|duplicate dimension|could ?n[o']t (load|be displayed|fetch)|an error (has )?occurred|corrupted|cannot be displayed|konnte nicht|fehler beim/i;
+        for (const w of widgets) {
+          const id = w.getAttribute("data-sap-widget-id")!;
+          // only the widget's own text, not that of nested widgets
+          const own = [...w.querySelectorAll<HTMLElement>("*")].filter((e) => owner(e) === id && e.childElementCount === 0).map((e) => e.textContent ?? "").join(" ");
+          const m = own.match(errorText);
+          if (m) found.push({ widgetId: id, kind: "error-message", detail: own.slice(Math.max(0, own.indexOf(m[0]) - 20), own.indexOf(m[0]) + 140).trim() });
+          // busy indicator / skeleton still there after loading and scrolling = never finished
+          const busy = [...w.querySelectorAll<HTMLElement>('[class*="BusyIndicator"], [class*="busyIndicator"], [class*="skeleton"], [class*="Skeleton"]')].some(
+            (e) => owner(e) === id && e.getBoundingClientRect().width > 0 && getComputedStyle(e).visibility !== "hidden",
+          );
+          if (busy) found.push({ widgetId: id, kind: "still-loading", detail: "busy indicator still shown" });
+          // numbers/text cut at the widget edge (T15: KPI value cut at 760 px, inspect said ok) — HTML leaves and SVG text
+          {
+            const box = w.getBoundingClientRect();
+            if (box.width > 0) {
+              const texts = [...w.querySelectorAll<Element>("text, span, div")].filter(
+                (e) => owner(e as HTMLElement) === id && e.childElementCount === 0 && /\d/.test(e.textContent ?? "") && (e.textContent ?? "").trim().length <= 40,
+              );
+              const cut = texts.filter((e) => {
+                const r = e.getBoundingClientRect();
+                if (!r.width) return false;
+                const out = r.right > box.right + 2 || r.left < box.left - 2;
+                const html = e as HTMLElement;
+                const inner = html.scrollWidth !== undefined && html.clientWidth > 0 && html.scrollWidth > html.clientWidth + 2 && getComputedStyle(html).overflowX === "hidden";
+                return out || inner;
+              });
+              if (cut.length) found.push({ widgetId: id, kind: "text-cut", detail: `${cut.length} number/text element(s) cut, e.g. "${(cut[0].textContent ?? "").trim().slice(0, 30)}"` });
+            }
+          }
+          // tables clip their rows without a native scrollbar
+          for (const g of w.querySelectorAll<HTMLElement>('[role="grid"], [role="treegrid"], table')) {
+            if (owner(g) !== id) continue;
+            if (g.scrollHeight > g.clientHeight + 20 && getComputedStyle(g).overflowY === "hidden")
+              found.push({ widgetId: id, kind: "clipped", detail: `rows ${g.scrollHeight}px in ${g.clientHeight}px, no scrollbar` });
+          }
+          // widget running past the right edge of the window (e.g. the filter panel pushes the page) — nobody scrolls sideways
+          if (!w.parentElement?.closest("[data-sap-widget-id]") || w.getBoundingClientRect().width < window.innerWidth) {
+            const r = w.getBoundingClientRect();
+            if (r.width && r.right > window.innerWidth + 20 && r.left < window.innerWidth)
+              found.push({ widgetId: id, kind: "offscreen", detail: `${Math.round(r.right - window.innerWidth)}px past the right edge of the ${window.innerWidth}px window` });
+          }
+          // columns running past the widget's right edge (the grid is wider than its box)
+          const wr = w.getBoundingClientRect();
+          const cells = [...w.querySelectorAll<HTMLElement>('[role="columnheader"], [role="gridcell"], [role="rowheader"], td, th')].filter((e) => owner(e) === id);
+          const right = Math.max(0, ...cells.map((e) => e.getBoundingClientRect().right));
+          if (cells.length && right > wr.right + 20) {
+            const cut = cells.filter((e) => e.getBoundingClientRect().right > wr.right + 2).length;
+            found.push({ widgetId: id, kind: "clipped", detail: `columns reach ${Math.round(right - wr.right)}px past the right edge (${cut} cells cut)` });
+          }
+        }
+        // siblings in the same container covering each other
+        const byParent = new Map<string, HTMLElement[]>();
+        for (const w of widgets) {
+          const p = w.parentElement?.closest<HTMLElement>("[data-sap-widget-id]")?.getAttribute("data-sap-widget-id") ?? "";
+          byParent.set(p, [...(byParent.get(p) ?? []), w]);
+        }
+        for (const list of byParent.values())
+          for (let i = 0; i < list.length; i++)
+            for (let j = i + 1; j < list.length; j++) {
+              const a = list[i].getBoundingClientRect();
+              const b = list[j].getBoundingClientRect();
+              if (!a.width || !a.height || !b.width || !b.height) continue;
+              const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+              const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+              if (ox > 8 && oy > 8)
+                found.push({ widgetId: list[j].getAttribute("data-sap-widget-id")!, kind: "overlap", detail: `${Math.round(ox)}×${Math.round(oy)}px over ${list[i].getAttribute("data-sap-widget-id")}` });
+            }
         // one entry per widget and kind
         return found.filter((f, i) => found.findIndex((g) => g.widgetId === f.widgetId && g.kind === f.kind) === i);
       });
@@ -459,7 +720,7 @@ class BrowserSession {
         if (opts.hover) await el.hover().catch(() => undefined);
         await page().waitForTimeout(600);
         png = await el.screenshot().catch(() => undefined);
-      }
+      } else if (opts.page) png = await page().screenshot({ fullPage: true, scale: "css" }).catch(() => undefined);
       out.push({ width, issues, errors: { console: run.console.filter((m) => m.type === "error" && !/marked as dirty during load/.test(m.text)), pageErrors: run.pageErrors, notifications: run.notifications }, png });
     }
     await page().setViewportSize({ width: 1362, height: 762 });
@@ -475,7 +736,7 @@ class BrowserSession {
   }
 
   async ui(action: {
-    kind: "click" | "double_click" | "right_click" | "type" | "press" | "goto" | "hover" | "scroll" | "wait" | "close_tab" | "viewport";
+    kind: "click" | "double_click" | "right_click" | "type" | "press" | "goto" | "hover" | "scroll" | "drag" | "wait" | "close_tab" | "viewport";
     x?: number;
     y?: number;
     selector?: string;
@@ -518,9 +779,22 @@ class BrowserSession {
       case "press":
         await page.keyboard.press(action.value!);
         break;
+      case "drag": {
+        // from (x, y) to value "x2,y2" with the left button held (column borders, splitters)
+        const [x2, y2] = String(action.value ?? "").split(",").map(Number);
+        await page.mouse.move(action.x ?? 0, action.y ?? 0);
+        await page.mouse.down();
+        await page.mouse.move(x2, y2, { steps: 12 });
+        await page.mouse.up();
+        break;
+      }
       case "scroll":
         await page.mouse.move(action.x ?? 400, action.y ?? 400);
-        await page.mouse.wheel(0, Number(action.value ?? 300));
+        // "300" scrolls down, "600,0" sideways (dx,dy)
+        {
+          const [a, b] = String(action.value ?? "300").split(",").map(Number);
+          await page.mouse.wheel(b === undefined ? 0 : a, b === undefined ? a : b);
+        }
         break;
       case "viewport": {
         // "390x844" (phone), "768x1024" (tablet) or "reset"

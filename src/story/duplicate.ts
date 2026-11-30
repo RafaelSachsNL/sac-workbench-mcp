@@ -7,6 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { appEntity, outlineNames, storyEntity } from "./content.js";
 import { containerLayout } from "./fragments.js";
+import { laneOf, LANE_COLUMNS, nextFreeRow, placeInLane, pxToGrid } from "./lane.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Json = any;
@@ -125,6 +126,17 @@ export function duplicateWidget(content: Json, source: string, opts: DuplicateOp
   if (!src) throw new Error(`No widget named '${source}'`);
   const target = opts.container ? containerLayout(content, opts.container).layout : findWidget(src.id).layout;
   if (!target) throw new Error(`'${source}' has no layout entry; pass container`);
-  dup(src.id, target, true);
+  const srcDyn = findWidget(src.id).section?.widgets?.find((w: Json) => w?.widgetId === src.id)?.definition?.dynamicLayout ?? {};
+  const newId = dup(src.id, target, true);
+
+  // responsive lane: grid cells; without a position the copy goes below everything, with one the others make room
+  const lane = laneOf(content, newId);
+  if (lane) {
+    const p = Object.fromEntries(Object.entries(opts.position ?? {}).filter(([k, v]) => ["left", "top", "width", "height"].includes(k) && typeof v === "number")) as Record<string, number>;
+    const size = srcDyn.widthUnit === "grid" ? { width: srcDyn.width, height: srcDyn.height } : pxToGrid({ width: srcDyn.width ?? 300, height: srcDyn.height ?? 140 });
+    const pos = { left: 0, top: nextFreeRow(lane, newId), width: Math.min(size.width ?? LANE_COLUMNS, LANE_COLUMNS), height: size.height ?? 14, ...p };
+    if (pos.left + pos.width > LANE_COLUMNS) pos.left = LANE_COLUMNS - pos.width;
+    placeInLane(content, lane, newId, pos, p.top !== undefined);
+  }
   return { created };
 }

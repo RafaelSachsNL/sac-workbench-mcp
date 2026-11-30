@@ -1,5 +1,5 @@
 /**
- * Datasphere repository search through SAC (GitLab issue #1). SAC's dwcDataRepository/searchLcs passes OData
+ * Datasphere repository search through SAC. SAC's dwcDataRepository/searchLcs passes OData
  * parameters on to Datasphere /repository/search/$all over the live connection, so a model name resolves to its space
  * without a Datasphere login. The response carries a Datasphere JWT in `token` — it is dropped here and never
  * returned or logged.

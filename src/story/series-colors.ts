@@ -4,7 +4,10 @@
  *   (+ preferredHierarchy), the plain member ID for a flat dimension (verified: other forms
  *   are ignored). The entry needs the palette fields (id, mappingPaletteId, colors), otherwise SAC falls back to grey.
  * - measureSync[]: colour/pattern per measure or calculation.
- * - patternSync[ds][Version].patterns: colour/pattern per version (e.g. Actual solid, Plan hatched).
+ * - versions: colour in colorSync[ds][Version] (key public.Actual, + explicitColorSwatchAssignments), pattern in
+ *   patternSync[ds][Version].patterns (e.g. Actual solid, Plan hatched).
+ * Every colorSync entry needs the palette fields; charts without their own palette use the story default
+ * (namedColorStates.defaultPalettes.standardPalette).
  */
 
 import { calcRef, measureRef } from "./calculations.js";
@@ -25,8 +28,8 @@ export interface SeriesColors {
   hierarchies?: Record<string, string>;
   /** {measure id or calculation name: {color, pattern}} */
   measures?: Record<string, Look>;
-  /** {version, e.g. "Plan" or "public.Plan": {color, pattern}} */
-  versions?: Record<string, Look>;
+  /** {version, e.g. "Plan" or "public.Plan": {color, pattern}}; without color the theme colour stays */
+  versions?: Record<string, Partial<Look>>;
 }
 
 const storyData = (content: Json) => {
@@ -53,8 +56,23 @@ export function allColors(c: SeriesColors): string[] {
   return [
     ...Object.values(c.members ?? {}).flatMap((m) => Object.values(m)),
     ...Object.values(c.measures ?? {}).map((l) => l.color),
-    ...Object.values(c.versions ?? {}).map((l) => l.color),
+    ...Object.values(c.versions ?? {}).flatMap((l) => (l.color ? [l.color] : [])),
   ];
+}
+
+/** Palette a colour assignment builds on: the chart's own, else the story default (theme) — without one SAC shows grey. */
+function paletteOf(content: Json, chartPalette: Json): Json {
+  const def = storyData(content).namedColorStates?.defaultPalettes?.standardPalette;
+  return chartPalette ?? (def ? { id: def.id, mappingPaletteId: def.mappingPaletteId } : {});
+}
+
+/** colorSync entry of a dimension, with the palette fields filled in (also repairs entries written without them). */
+function colorEntry(content: Json, dsKey: string, dimKey: string, palette: Json): Json {
+  const sync = ((storyData(content).colorSync ??= { version: "1.0.0" })[dsKey] ??= {});
+  const entry = (sync[dimKey] ??= { colors: palette.colors ?? [] });
+  if (!entry.id && palette.id)
+    Object.assign(entry, { id: palette.id, mappingPaletteId: palette.mappingPaletteId, preferredMappingPaletteId: palette.mappingPaletteId });
+  return entry;
 }
 
 export function setSeriesColors(content: Json, c: SeriesColors, model?: string): string[] {
@@ -66,21 +84,22 @@ export function setSeriesColors(content: Json, c: SeriesColors, model?: string):
   const dsKey = JSON.stringify([{ datasetId: ds }]);
   const dimKey = (d: string) => JSON.stringify([{ datasetId: ds }, { dimensionId: d }]);
   const sd = storyData(content);
+  const palette = paletteOf(content, datasets.get(ds));
   const changes: string[] = [];
 
   for (const [dim, members] of Object.entries(c.members ?? {})) {
-    const sync = ((sd.colorSync ??= { version: "1.0.0" })[dsKey] ??= {});
-    const palette = datasets.get(ds) ?? {};
-    const entry = (sync[dimKey(dim)] ??= {
-      id: palette.id,
-      mappingPaletteId: palette.mappingPaletteId,
-      preferredMappingPaletteId: palette.mappingPaletteId,
-      colors: palette.colors ?? [],
-    });
+    // SAC keys colours by member ID; descriptions ("Blood Velvet") are stored but never match
+    const bad = Object.keys(members).filter((id) => /\s/.test(id));
+    if (bad.length) throw new Error(`${dim}: use member IDs, not descriptions (${bad.join(", ")}) — sac_model_metadata members lists them`);
+    const entry = colorEntry(content, dsKey, dimKey(dim), palette);
     const hier = c.hierarchies?.[dim];
     if (hier) entry.preferredHierarchy = hier;
     const assign = (entry.explicitColorAssignments ??= {});
-    for (const [id, color] of Object.entries(members)) assign[hier ? `[${dim}].[${hier}].&[${id}]` : id] = color;
+    for (const [id, color] of Object.entries(members)) {
+      const key = hier ? `[${dim}].[${hier}].&[${id}]` : id;
+      if (color) assign[key] = color;
+      else delete assign[key];
+    }
     changes.push(`${dim}: ${Object.keys(members).length} member colours${hier ? ` (${hier})` : ""}`);
   }
 
@@ -102,15 +121,27 @@ export function setSeriesColors(content: Json, c: SeriesColors, model?: string):
   }
 
   if (c.versions) {
-    const patterns = ((((sd.patternSync ??= {})[dsKey] ??= {})[dimKey("Version")] ??= {}).patterns ??= {});
+    // colour: colorSync like any member (recorded 2026-11-09, Version → Color Sync → Assign Colors);
+    // pattern: patternSync (Actual solid, Plan hatched)
+    const entry = colorEntry(content, dsKey, dimKey("Version"), palette);
+    const assign = (entry.explicitColorAssignments ??= {});
+    const swatches = (entry.explicitColorSwatchAssignments ??= {});
     for (const [v, look] of Object.entries(c.versions)) {
       const key = v.includes(".") ? v : `public.${v}`;
-      const n = Object.keys(patterns).length;
-      const e = (patterns[key] ??= { strokeWidth: 2, swatchId: "", order: n, zIndex: 0, unstackBars: false, position: "center" });
-      Object.assign(e, { color: look.color, fillColor: look.color, stroke: look.color });
-      if (look.pattern !== undefined) e.pattern = look.pattern;
-      else e.pattern ??= "";
-      changes.push(`version ${key}: ${look.color}${e.pattern ? ` ${e.pattern}` : ""}`);
+      if (!look.color && look.pattern === undefined) throw new Error(`versions.${v}: give a color, a pattern or both`);
+      if (look.color) {
+        assign[key] = look.color;
+        swatches[key] = "";
+      }
+      if (look.pattern !== undefined) {
+        const patterns = ((((sd.patternSync ??= {})[dsKey] ??= {})[dimKey("Version")] ??= {}).patterns ??= {});
+        const n = Object.keys(patterns).length;
+        const e = (patterns[key] ??= { strokeWidth: 2, swatchId: "", order: n, zIndex: 0, unstackBars: false, position: "center" });
+        // without a colour the pattern draws in the series colour of the theme
+        if (look.color) Object.assign(e, { color: look.color, fillColor: look.color, stroke: look.color });
+        e.pattern = look.pattern;
+      }
+      changes.push(`version ${key}: ${look.color ?? "theme colour"}${look.pattern ? ` ${look.pattern}` : ""}`);
     }
   }
   return changes;

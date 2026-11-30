@@ -15,7 +15,7 @@ import { outlineNames } from "./content.js";
 import { insertFragment, type Fragment, type ModelRef, type Position } from "./fragments.js";
 import { resolveDimension, resolveMeasure, measureCaption, type ModelDimension, type ModelMetadata } from "./metadata.js";
 import { conventionName } from "./naming.js";
-import { applyMinimalStyle, formatTableNumbers, formatViz, scaleFor, type Scale } from "./format.js";
+import { applyMinimalStyle, formatTableNumbers, formatViz, scaleFor, setTableUnitPosition, type Scale } from "./format.js";
 import { setBreakpoints, styleWidget } from "./canvas.js";
 import { addInputControl } from "./inputcontrols.js";
 import { addPlanningTable, type SacModelRef } from "./planning.js";
@@ -99,7 +99,7 @@ export interface CanvasSpec {
   filters?: (string | { dimension: string; label?: string })[];
   kpis: { measure: string; label?: string; scale?: Scale; decimals?: number; filters?: VizFilter[] }[];
   charts: { dimension: string; measure: string; label?: string; scale?: Scale; decimals?: number }[];
-  table?: { dimension: string; measure: string; label?: string };
+  table?: { dimension: string; measure: string; label?: string; scale?: Scale; decimals?: number };
   scale: Scale;
   decimals: number;
   /** SAC planning model: fragments rewritten for it, every widget filtered to a version (see sac-fragments.ts) */
@@ -205,7 +205,9 @@ export function buildCanvasDashboard(content: Json, page: string, model: ModelRe
     if (spec.planning) addTableVersionFilter(content, lastWidgetId, spec.planning.datasetId);
     applyMinimalStyle(content, table);
     const measure = resolveMeasure(meta, spec.table.measure);
-    formatTableNumbers(content, table, [measure], { scale: scaleFor({ measure }, spec.scale, measureCaption(meta, measure)), decimals: spec.decimals });
+    formatTableNumbers(content, table, [measure], { scale: spec.table!.scale ?? scaleFor({ measure }, spec.scale, measureCaption(meta, measure)), decimals: spec.table!.decimals ?? spec.decimals });
+    // scale/currency once in the column header instead of "Thousand" in every cell (T11 task 10)
+    setTableUnitPosition(content, table, "column");
   }
   collapseSidePanel(content);
   return created;

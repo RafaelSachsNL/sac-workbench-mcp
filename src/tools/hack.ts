@@ -348,13 +348,13 @@ then turn it into an API call via sac_replay/sac_contentlib. Actions may change 
       steps: z
         .array(
           z.object({
-            kind: z.enum(["click", "double_click", "right_click", "type", "press", "goto", "hover", "scroll", "wait", "close_tab", "viewport"]).describe("viewport: value '390x844' (phone), '768x1024' or 'reset'"),
+            kind: z.enum(["click", "double_click", "right_click", "type", "press", "goto", "hover", "scroll", "drag", "wait", "close_tab", "viewport"]).describe("viewport: value '390x844' (phone), '768x1024' or 'reset'"),
             text: z.string().optional().describe("Visible text to target (click/hover) or wait for"),
             exact: z.boolean().optional(),
             selector: z.string().optional().describe("CSS/Playwright selector"),
             x: z.number().optional(),
             y: z.number().optional(),
-            value: z.string().optional().describe("Text to type, key to press (e.g. Enter, Control+S), or scroll delta"),
+            value: z.string().optional().describe("Text to type, key to press (e.g. Enter, Control+S), scroll delta ('300' down, '600,0' sideways) or drag target 'x2,y2'"),
             url: z.string().optional().describe("For goto: absolute URL or tenant-relative path"),
             ms: z.number().optional().describe("For wait: milliseconds / timeout"),
           }),

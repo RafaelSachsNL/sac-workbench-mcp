@@ -27,6 +27,10 @@ export const TYPE_CODES: Record<string, { type: string; subtype?: string; struct
   flowpanel_inner: { type: "FP", structural: true },
   input_control: { type: "IC" },
   button: { type: "BT" },
+  dropdown: { type: "DD" },
+  radio: { type: "RB" },
+  slider: { type: "SL" },
+  input: { type: "IF" },
   composite: { type: "CO" },
 };
 

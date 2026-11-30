@@ -61,6 +61,7 @@ const dash = await step(
     folderId,
     ...src,
     title: "Smoke Test",
+    allVersions: true,
     filters: dim ? [dim] : [],
     kpis: [{ measure }],
     charts: [{ dimension: dim, measure }],
@@ -217,7 +218,7 @@ if (process.env.SMOKE_SAC_MODEL) {
 
 // responsive on the Datasphere model without a table (the stand-in table is removed again)
 const noTable = await step("responsive (no table)", "sac_story_generate_dashboard", {
-  name: `SMOKE_NOTABLE_${stamp}`, folderId, ...src, title: "Smoke no table", layout: "responsive", template: "none", theme: "none",
+  name: `SMOKE_NOTABLE_${stamp}`, folderId, ...src, title: "Smoke no table", allVersions: true, layout: "responsive", template: "none", theme: "none",
   kpis: [{ measure }], charts: [{ dimension: dim, measure }], allowalteration: true,
 }, (d) => {
   if (d.widgets.some((w) => w.startsWith("TA_"))) throw new Error("table left in the story");

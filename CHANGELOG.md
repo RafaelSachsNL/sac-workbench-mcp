@@ -5,8 +5,57 @@ All notable changes to this project. Format: [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
-- Published on npm (`npm install -g sac-workbench-mcp`); README describes the npm setup.
-- `package.json`: `bin` path without `./`, which npm 11 dropped on publish.
+## [0.4.0] — 2026-11-30
+
+Focus: planning. A rolling forecast — model from an Excel file, input-ready forecast story, planning actions — now
+takes a handful of calls, and plans can be written, copied, compared, locked and undone without touching the UI.
+
+### Added
+
+- **Planning actions in one call** — `sac_story_add_planning_actions`: buttons New Forecast (Zero / Copy) and New Plan
+  Next Year (create a public version for the current month or next year and fill it with the actuals), plus a Data
+  Action Starter "Apply Target" (+x % on chosen months and members; empty months start from the previous year).
+- **Versions** — `sac_plan_versions`, `sac_plan_version_create` (private, or public via Publish As),
+  `sac_plan_version_delete` (discards unpublished changes first), `sac_plan_history` and `sac_plan_undo` (step-wise
+  undo, also of a whole write), `sac_plan_read` with `compareTo`.
+- **Writing plans** — `sac_plan_write` with explicit distribution (even, by a reference version, proportional),
+  hierarchy nodes resolved to their leaves, exact rounding down to leaf cells, several cells in one call, month ranges
+  ("Nov–Dec 2026", "2026-11..2026-12"); `sac_plan_copy` copies versions/periods with a factor, also for several member
+  groups with their own factor in one run; `sac_plan_compare` puts scenarios side by side with the deviation in %;
+  `sac_plan_publish` dry run previews the unpublished changes.
+- **Data locking** — `sac_plan_lock`, `sac_plan_lock_states`.
+- **Data actions** — copy, cross-model copy, allocation, currency conversion and embedded steps, parameters (also on
+  the date dimension), `sac_dataaction_get` / `sac_dataaction_update`, dry run on a throw-away private copy with the
+  effect per measure and year, a ready `rollingForecast` template; data actions of other packages (imported content)
+  by name or `<package>:<id>`. `sac_multiaction_get`, multi action runs wait and report their effect.
+- **Stories with planning** — `sac_planning_forecast_story_create` layout `single` (one table: this year by month,
+  next year, sum; hierarchy as a tree; Publish / Revert buttons), `sac_story_add_dataaction_starter`,
+  `sac_story_add_multiaction`, `sac_story_add_control` (dropdown, radio button group, slider, input field),
+  `sac_story_add_version_comparison` (versions, % measure, table with traffic light, chart with variance).
+- **Tables** — `sac_story_table` / `sac_story_table_get`: rows, columns, measures, totals, hidden rows and columns,
+  separator lines across the whole row.
+- **Data in** — `sac_import_csv` loads a CSV or Excel (.xlsx) file into an SAC or Seamless planning model in one call
+  (member names → ids, version aliases, invalid rows reported).
+- **Models** — `sac_model_expose` and `exposeInDatasphere` on model creation (Seamless data foundation as a fact table
+  in its Datasphere space), `sac_model_currency_set`, versions at model creation.
+- **Reading what users see** — `sac_widget_get_data` (values a story widget shows), `sac_insight_get` (values of a
+  Data Analyzer insight).
+- **More** — `sac_calendar_create_task` / `sac_calendar_delete_task`, `sac_addin_workbooks` (list and download Excel
+  add-in workbooks), `sac_story_css` Global Default Class, chart sort / top-N / orientation, responsive lanes.
+
+### Changed
+
+- Numbers are Auto-Formatted by default; a fixed scale only when asked for.
+- Dashboards on Datasphere models with a version dimension ask which version to show (or `allVersions: true`).
+- `sac_browser_ui` is an expert tool.
+- `sac_story_check_runtime` leaves stories with unpublished planning changes cleanly (repeated runs no longer lose
+  clicks) and follows multi actions started by a button; `sac_story_inspect` checks for cut-off text.
+
+### Fixed
+
+- Series colours (theme palette, version colours), table number formats after measure changes, filter bar with input
+  controls, start filter on stories with startup scripts, Datasphere member texts in widget data.
+- Published on npm (`npm install -g sac-workbench-mcp`); `bin` path without `./`, which npm 11 dropped on publish.
 
 ## [0.3.0] — 2026-11-05 — first public release
 
@@ -49,5 +98,6 @@ All notable changes to this project. Format: [Keep a Changelog](https://keepacha
 - `readOnly` is enforced centrally for every tool; write tools need `allowalteration: true`.
 - No SAC passwords are stored; the SSO session lives in the server's own browser profile.
 
-[Unreleased]: https://github.com/RafaelSachsNL/sac-workbench-mcp/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/RafaelSachsNL/sac-workbench-mcp/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/RafaelSachsNL/sac-workbench-mcp/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/RafaelSachsNL/sac-workbench-mcp/releases/tag/v0.3.0

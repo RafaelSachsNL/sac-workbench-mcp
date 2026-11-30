@@ -12,6 +12,7 @@
  * swaps model, dimensions, measures, position and name.
  */
 
+import { fitLane, laneOf, nextFreeRow, placeInLane, pxToGrid } from "./lane.js";
 import { randomUUID } from "node:crypto";
 import { appEntity, outlineNames, RECORDED_PACKAGE, storyEntity, tenantPackage } from "./content.js";
 import type { ModelDimension } from "./metadata.js";
@@ -24,6 +25,8 @@ export interface ModelRef {
   model: string;
   space: string;
   connection: string;
+  /** SAC model (native, Seamless or analytic) behind a planning:[…] dataset; space/connection are empty then */
+  sac?: boolean;
 }
 
 export interface Fragment {
@@ -63,6 +66,9 @@ export function storyModel(content: Json, datasetId?: string): ModelRef {
   if (!ds) throw new Error(datasetId ? `Dataset ${datasetId} not found` : "Story has no dataset");
   if (!datasetId && datasets.length > 1)
     throw new Error(`Story has ${datasets.length} datasets; pass datasetId (${datasets.map((d: Json) => d.id).join(", ")})`);
+  // SAC models (native, Seamless, analytic): planning:[<schema>][][/<pkg>/<cube>_qs] — metadata comes from the model itself
+  const sacCube = String(ds.id).match(/^planning:\[.*\]\[\]\[\/[^/]*\/(C[0-9a-z]{20,})_qs\]$/)?.[1];
+  if (sacCube) return { cubeId: sacCube, model: ds.data?.modelId ?? sacCube, space: "", connection: "", sac: true };
   const cubeId = ds.data?.model?.id?.name ?? ds.data?.modelId;
   const text = JSON.stringify(content);
   const src = text.match(/ObjectName\\*":\\*"([^"\\]+)\\*",\\*"SchemaName\\*":\\*"([^"\\]+)/);
@@ -153,7 +159,8 @@ export function extractFragment(
       sectionId: section.sectionId,
       entityIds: entities.map((e: Json) => e.id),
       outlineName: opts.widgetName,
-      model: storyModel(after),
+      // widgets without data (buttons, dropdowns …) on a story without a model: placeholder tokens that never match
+      model: after.entities.some((e: Json) => e.type === "dataset") ? storyModel(after) : { cubeId: "\u0000none", model: "\u0000none", space: "\u0000none", connection: "\u0000none" },
       dimensions: opts.dimensions.map((d) => ({ name: d.name, key: d.key, caption: d.caption })),
       measures: opts.measures,
       ...(opts.textMarker ? { textMarker: opts.textMarker } : {}),
@@ -236,6 +243,9 @@ export function insertFragment(content: Json, frag: Fragment, opts: InsertOption
 
   const names = appEntity(content).app.names as Record<string, string>;
   if (Object.values(names).includes(opts.outlineName)) throw new Error(`Name '${opts.outlineName}' is already used`);
+  // recorded fragments are bound to a Datasphere model; their model tokens have no counterpart on an SAC model
+  if (opts.model.sac && JSON.stringify(frag.parts).includes(t.model.cubeId))
+    throw new Error(`Fragment '${frag.name}' is recorded on a Datasphere model and cannot be bound to the SAC model '${opts.model.model}' — use sac_story_chart, sac_story_add_kpi or sac_story_create_table`);
 
   const { page, layout, unit } = containerLayout(content, opts.container);
 
@@ -269,6 +279,8 @@ export function insertFragment(content: Json, frag: Fragment, opts: InsertOption
   if (dyn) {
     const flow = layout.definition?.page?.definition?.layoutType === "FLOW";
     // lanes place on a grid; elsewhere keep the fragment's anchoring (auto/percent) but turn grid units into pixels
+    // a fragment recorded on a canvas carries pixel sizes; in a lane they would be read as 180 columns × 32 rows
+    if (unit === "grid" && [dyn.widthUnit, dyn.heightUnit].includes("pixel")) Object.assign(dyn, pxToGrid({ width: dyn.width, height: dyn.height }));
     for (const k of ["leftUnit", "topUnit", "widthUnit", "heightUnit"])
       if (unit === "grid" || dyn[k] === undefined || dyn[k] === "grid") dyn[k] = unit;
     Object.assign(dyn, opts.position ?? {});
@@ -290,6 +302,15 @@ export function insertFragment(content: Json, frag: Fragment, opts: InsertOption
   page.content.layouts.push(...(parts.layouts ?? []));
   layout.definition.page.sections.push(parts.section);
   content.entities.push(...parts.entities);
+  if (unit === "grid") {
+    const lane = laneOf(content, widgetId);
+    if (lane) {
+      const p = opts.position ?? {};
+      // no position: below everything, without moving others; a given position stays as it is
+      if (p.top === undefined) placeInLane(content, lane, widgetId, { top: nextFreeRow(lane, widgetId), left: typeof p.left === "number" ? p.left : 0 }, false);
+      else fitLane(lane);
+    }
+  }
   (story.persistedUqmQuery ??= []).push(...parts.queries);
   // Pre-executed queries are replayed verbatim in view mode; for dimensions without a text attribute the recorded
   // query references a non-existent "<key>∞T" field, so let SAC build those queries at runtime instead.

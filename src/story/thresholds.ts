@@ -28,17 +28,31 @@ export interface ThresholdRange {
   color?: string;
 }
 
-export function addThreshold(content: Json, datasetId: string, measure: string, ranges: ThresholdRange[], title = "Threshold"): string {
+/**
+ * calc: a story calculation instead of a model measure (recorded 2026-11-09, table → Absatz Ist → Add Threshold):
+ * keyed by the calculation id, accountEntityId = the calculation's own id object, plus accountName.
+ */
+export function addThreshold(
+  content: Json,
+  datasetId: string,
+  measure: string,
+  ranges: ThresholdRange[],
+  title = "Threshold",
+  calc?: { ref: Json; name: string },
+): string {
   const id = randomUUID();
   const threshold = {
     id,
     modelId: datasetId,
     accountId: measure,
-    accountEntityId: {
-      id: measure,
-      type: "member",
-      parentKey: { id: "CustomDimension1", type: "dimension", parentKey: { id: datasetId, type: "dataset" } },
-    },
+    accountEntityId: calc
+      ? calc.ref
+      : {
+          id: measure,
+          type: "member",
+          parentKey: { id: "CustomDimension1", type: "dimension", parentKey: { id: datasetId, type: "dataset" } },
+        },
+    ...(calc ? { accountName: calc.name } : {}),
     type: "1",
     intervals: ranges.map((r) => ({
       low: r.low ?? null,
@@ -75,7 +89,11 @@ function findThreshold(content: Json, thresholdId: string) {
         return {
           t: byId[thresholdId],
           dsE: JSON.stringify([{ datasetId: ds }]),
-          mE: JSON.stringify([{ datasetId: ds }, { dimensionId: "CustomDimension1" }, { measureId: measure }]),
+          // thresholds on story calculations point at the calculation, not at a model measure
+          mE:
+            byId[thresholdId].accountEntityId?.type === "member" || !byId[thresholdId].accountEntityId?.type
+              ? JSON.stringify([{ datasetId: ds }, { dimensionId: "CustomDimension1" }, { measureId: measure }])
+              : JSON.stringify([{ calculationId: measure }]),
         };
   throw new Error(`Threshold ${thresholdId} not found`);
 }

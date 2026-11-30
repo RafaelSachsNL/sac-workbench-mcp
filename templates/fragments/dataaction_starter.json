@@ -1,0 +1,91 @@
+{
+ "name": "dataaction_starter",
+ "description": "Data Action Starter (planningSequenceTrigger): button that runs a data action and prompts its parameters; recorded 2026-11-14 on a Seamless model",
+ "kind": "planSeqTriggerWidget",
+ "tokens": {
+  "widgetId": "36681732-4268-4959-8987-589510252770",
+  "sectionId": "29435366-7914-4013-b600-920767257751",
+  "entityIds": [
+   "61a24f2d-5a06-4148-9f92-9368758d9c3b"
+  ],
+  "outlineName": "DataActionStarter_1",
+  "model": {
+   "cubeId": "\u0000none",
+   "model": "\u0000none",
+   "space": "\u0000none",
+   "connection": "\u0000none"
+  },
+  "dimensions": [],
+  "measures": []
+ },
+ "parts": {
+  "registry": {
+   "id": "36681732-4268-4959-8987-589510252770",
+   "class": "sap.fpa.ui.story.entity.planSeq.PlanningSequenceTriggerWidget",
+   "definition": {
+    "entityId": "61a24f2d-5a06-4148-9f92-9368758d9c3b"
+   },
+   "themeClasses": [],
+   "dimension": {
+    "height": 64,
+    "width": 384
+   },
+   "serviceValidationHashes": {}
+  },
+  "section": {
+   "sectionId": "29435366-7914-4013-b600-920767257751",
+   "definition": {
+    "x": 0,
+    "y": 0,
+    "width": 384,
+    "height": 64,
+    "title": "Section"
+   },
+   "widgets": [
+    {
+     "widgetId": "36681732-4268-4959-8987-589510252770",
+     "definition": {
+      "removeable": true,
+      "x": 0,
+      "y": 0,
+      "height": 64,
+      "width": 384,
+      "border": {}
+     }
+    }
+   ]
+  },
+  "entities": [
+   {
+    "type": "planningSequenceTrigger",
+    "id": "61a24f2d-5a06-4148-9f92-9368758d9c3b",
+    "vendorId": "sap.epm.story.entity.planSeq.PlanningSequenceTriggerVendor",
+    "data": {
+     "model": {
+      "triggerName": "Data Action",
+      "triggerDescription": "",
+      "planningSequenceId": "PLANNINGSEQUENCE:t.ABC123:00000000000000000000000000000001",
+      "autoRunInBackground": false,
+      "executionSettings": {
+       "currency": "defaultCurrency",
+       "autoPublish": {
+        "enabled": false,
+        "filterOutReadOnlyFacts": false
+       },
+       "planningArea": {
+        "type": "Default"
+       },
+       "syncMode": false
+      },
+      "parameters": []
+     },
+     "widget": {}
+    }
+   }
+  ],
+  "queries": [],
+  "preExecute": [],
+  "udm": [],
+  "layouts": []
+ }
+}

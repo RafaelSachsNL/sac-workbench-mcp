@@ -47,6 +47,12 @@ export interface ChartSpec {
   hierarchy?: Record<string, { id: string; level?: number; includeParents?: boolean }>;
   /** chart filters; members [] removes the filter of that dimension */
   filters?: ChartFilter[];
+  /** sort by a measure or calculation (default: the first plotted measure); null removes the sort */
+  sort?: { by?: string; direction: "asc" | "desc" } | null;
+  /** keep only the top (or bottom) n members of a dimension by a measure; null removes the ranking */
+  top?: { n: number; by?: string; dimension?: string; bottom?: boolean } | null;
+  /** bar/column charts: horizontal bars or vertical columns */
+  orientation?: "horizontal" | "vertical";
 }
 
 export interface ChartFilter {
@@ -73,7 +79,9 @@ function ctxOf(content: Json, chart: string): Ctx {
   if (!viz?.ffQuery) throw new Error(`'${chart}' is not a chart`);
   const datasetId = JSON.parse(viz.datasetEntityId)[0].datasetId;
   const calcEntity = content.entities.find((e: Json) => e.type === "calculation");
-  const calcs = (calcEntity?.entities ?? []).filter((c: Json) => !c.isDeleted).map((c: Json) => ({ id: c.id?.id, name: c.name }));
+  const calcs = (calcEntity?.entities ?? [])
+    .filter((c: Json) => !c.isDeleted && !c.isHiddenCalculation && c.id?.id !== "MeasureValues")
+    .map((c: Json) => ({ id: c.id?.id, name: c.name }));
   // the axes list the model dimensions known when a chart was created; dimensions added to the model later only show
   // up in newer charts → union over all charts of the same model in the story
   const dims = new Set<string>();
@@ -114,7 +122,9 @@ export function readChart(content: Json, chart: string): Json {
     if (items.length) feeds[b.feed] = items.map((it) => label(ctx, it));
     else if (b.source?.some((s: Json) => s?.measureNames)) feeds[b.feed] = ["(measures)"];
   }
-  const out: Json = { chart, type: viz.type, title: viz.title };
+  // the shown title: a title set in the styling panel / format_widget lives in htmlTitle
+  const shown = viz.headerProperties?.hasUserModifiedTitle && viz.htmlTitle ? String(viz.htmlTitle).replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").trim() : undefined;
+  const out: Json = { chart, type: viz.type, title: shown ?? viz.title };
   if (role) {
     out.measures = feeds[role.measures] ?? [];
     if (role.dimensions) out.dimensions = feeds[role.dimensions] ?? [];
@@ -146,7 +156,17 @@ export function readChart(content: Json, chart: string): Json {
     return [];
   });
   if (filters.length) out.filters = filters;
+  const sort = viz.initialUQMExternalState?.sorts?.find((x: Json) => x.isSortByMeasure);
+  if (sort) out.sort = { by: refLabel(ctx, sort.id), direction: sort.direction === "ASCENDING" ? "asc" : "desc" };
+  const rank = viz.initialUQMExternalState?.ranks?.[0];
+  if (rank) {
+    const cond = viz.ffQuery?.ConditionsRepo?.Elements?.find((c: Json) => c.Name === "RANKING_CONDITION");
+    const bottom = cond?.Threshold?.[0]?.Comparison === "BOTTOM_N";
+    out.top = { n: rank.limit, by: refLabel(ctx, rank.primaryMeasureId), dimension: cond?.EvaluateOnDimensionsList?.[0], ...(bottom ? { bottom } : {}) };
+  }
+  if (viz.type === "barcolumn" || viz.type === "stackedbar") out.orientation = viz.properties?.general?.inverted ? "horizontal" : "vertical";
   out.availableDimensions = [...ctx.dims].filter((d) => !d.includes("."));
+  if (viz.variances?.length) out.variances = viz.variances.map((v: Json) => ({ compare: v.reference?.measureCaption, to: v.base?.measureCaption, type: v.calculationType }));
   out.calculations = ctx.calcs.map((c) => c.name);
   return out;
 }
@@ -222,6 +242,15 @@ export function applyChart(content: Json, chart: string, spec: ChartSpec): strin
     }
     changes.push(`${feed}: ${names.join(", ") || "–"}`);
   }
+  // SAC: "Unable to fetch data due to duplicate dimension bindings" — one dimension can drive colour or pattern, not both
+  const dimsOf = (feed: string) =>
+    ((viz.bindings.find((x: Json) => x.feed === feed)?.source ?? []) as Json[]).map(parseSource).filter((i): i is Item => i?.kind === "dimension").map((i) => i.id);
+  const twice = dimsOf("color").filter((d) => dimsOf("pattern2").includes(d));
+  if (twice.length)
+    throw new Error(
+      `${twice.join(", ")} cannot be on colour and pattern at once (SAC: duplicate dimension bindings). Keep it on color and set ` +
+        `the look per member with sac_story_set_colors (versions {Plan: {color, pattern}}), or use pattern only.`,
+    );
   if (Object.keys(feeds).length || spec.type) {
     const now = new Set((viz.bindings as Json[]).flatMap((b) => (b.source ?? []).map(parseSource)).filter((i): i is Item => !!i && i.kind !== "dimension").map((i) => i.id));
     syncQuery(ctx, measuresBefore.filter((id) => !now.has(id)));
@@ -237,6 +266,19 @@ export function applyChart(content: Json, chart: string, spec: ChartSpec): strin
   }
   for (const [dim, h] of Object.entries(spec.hierarchy ?? {})) changes.push(setHierarchy(ctx, dim, h));
   for (const f of spec.filters ?? []) changes.push(setFilter(ctx, f));
+  // a fixed title and the outline name describe the old content — point it out instead of renaming silently
+  // (scripts address widgets by outline name)
+  if (spec.type || spec.dimensions || spec.measures) {
+    const title = viz.headerProperties?.hasUserModifiedTitle && viz.htmlTitle ? String(viz.htmlTitle).replace(/<[^>]+>/g, "").trim() : undefined;
+    if (title) changes.push(`note: title "${title}" kept — update it with sac_story_format_widget if it no longer fits`);
+    const prefix: Record<string, string> = { barcolumn: "CH_BAR_", stackedbar: "CH_BAR_", line: "CH_LIN_", area: "CH_ARE_", donut: "CH_DON_", pie: "CH_PIE_", treemap: "CH_TRE_", metric: "CH_KPI_" };
+    const want = prefix[viz.type];
+    if (spec.type && want && /^CH_[A-Z]{3}_/.test(chart) && !chart.startsWith(want))
+      changes.push(`note: outline name ${chart} no longer matches the type — rename to ${chart.replace(/^CH_[A-Z]{3}_/, want)} with sac_story_rename_widgets (and scripts)`);
+  }
+  if (spec.sort !== undefined) changes.push(setSort(ctx, spec.sort));
+  if (spec.top !== undefined) changes.push(setTop(ctx, spec.top));
+  if (spec.orientation) changes.push(setOrientation(ctx, spec.orientation));
   if (changes.length) dropPreExecute(content, chart);
   return changes;
 }
@@ -393,6 +435,21 @@ function syncQuery(ctx: Ctx, dropped: string[] = []) {
   // measures: member of the measure structure + measure filter + used measures
   const mDim = els.find((e: Json) => e.Name === "CustomDimension1");
   const mFilter = (q.FilterRepo?.DynamicFilter?.FilterRoot?.SubSelections ?? []).find((s: Json) => s.FieldName === "[Measures].[Measures]");
+  // variances (sac_story_add_variance) are members of the measure structure too: keep those whose reference measure
+  // is still plotted (T07: changing the measures dropped the variance from the measure filter), remove the others
+  const keptVariances: string[] = [];
+  if (mDim && measures.length) {
+    const plotted = new Set(measures.map((m) => m.id));
+    for (const v of (mDim.MembersRepo ?? []).filter((r: Json) => r.MemberType === "VarianceMeasure")) {
+      if (plotted.has(v.ReferenceMeasureName)) {
+        keptVariances.push(v.Name);
+        continue;
+      }
+      mDim.MembersRepo = mDim.MembersRepo.filter((r: Json) => r !== v);
+      mDim.OrderedStructureMemberNames = (mDim.OrderedStructureMemberNames ?? []).filter((n: string) => n !== v.Name);
+      viz.variances = (viz.variances ?? []).filter((x: Json) => !(x.calculations ?? []).some((c: Json) => c.id === JSON.stringify([{ calculationId: v.Name }])));
+    }
+  }
   if (mDim && measures.length) {
     for (const id of dropped) {
       const i = mDim.OrderedStructureMemberNames.indexOf(id);
@@ -415,11 +472,18 @@ function syncQuery(ctx: Ctx, dropped: string[] = []) {
     if (mFilter) {
       const op = (v: string) => ({ CType: "FilterOperation", Comparison: "=", Exactness: 0, FieldName: "[Measures].[Measures]", HasDepth: false, HasLevelOffset: false, Id: randomUUID(), IsExcluding: false, Values: [{ Value: v, ValueType: "String" }] });
       const keep = new Map(mFilter.Elements.map((e: Json) => [e.Values?.[0]?.Value, e]));
-      mFilter.Elements = measures.map((m) => keep.get(m.id) ?? op(m.id));
+      mFilter.Elements = [...measures.map((m) => keep.get(m.id) ?? op(m.id)), ...keptVariances.map((id) => keep.get(id) ?? op(id))];
     }
   }
   const ext = (viz.initialUQMExternalState ??= {});
-  if (measures.length) ext.usedMeasures = measures.map((m) => sourceOf(ctx, m));
+  if (measures.length) {
+    ext.usedMeasures = measures.map((m) => sourceOf(ctx, m));
+    // a variance also needs its base measure in the query, even when only the reference is plotted
+    for (const v of viz.variances ?? []) {
+      const base = v.base?.measureId;
+      if (base && !ext.usedMeasures.includes(base)) ext.usedMeasures.push(base);
+    }
+  }
   const used = (ext.usedDimensions ??= {});
   // keep existing entries: they carry the hierarchy ({"hierarchyId":"H_KAT"})
   const prev: string[] = [...(used.rowAxis ?? []), ...(used.columnAxis ?? [])];
@@ -429,4 +493,104 @@ function syncQuery(ctx: Ctx, dropped: string[] = []) {
   };
   used.rowAxis = layout.Rows.map(entry);
   used.columnAxis = layout.Columns.map(entry);
+}
+
+/** measure/calculation behind an entity id ([{"calculationId":…}] or […{"measureId":…}]) as shown to the user */
+function refLabel(ctx: Ctx, ref: string): string {
+  const it = parseSource(ref);
+  return it ? label(ctx, it) : ref;
+}
+
+/** measure to rank/sort by: given name, else the first plotted measure */
+function measureItem(ctx: Ctx, by: string | undefined): Item {
+  if (by) return resolve(ctx, by, true);
+  const role = FEEDS[ctx.viz.type];
+  const first = ctx.viz.bindings.find((b: Json) => b.feed === role?.measures)?.source?.map(parseSource).find(Boolean);
+  if (!first) throw new Error("The chart plots no measure to sort or rank by — pass 'by'");
+  return first;
+}
+
+/**
+ * Sort by a measure (recorded 2026-11-09, Sort → measure → Highest to Lowest): SortRepo element on the query,
+ * sorts[] in the external state, isDynamicSecondaryMeasureSort on the chart.
+ */
+function setSort(ctx: Ctx, sort: ChartSpec["sort"]): string {
+  const { viz } = ctx;
+  const q = viz.ffQuery;
+  const ext = (viz.initialUQMExternalState ??= {});
+  q.SortRepo ??= { CType: "Sorting", Elements: [] };
+  if (!sort) {
+    q.SortRepo.Elements = [];
+    ext.sorts = [];
+    delete viz.isDynamicSecondaryMeasureSort;
+    return "sort: none";
+  }
+  const it = measureItem(ctx, sort.by);
+  const ref = sourceOf(ctx, it);
+  q.SortRepo.Elements = [
+    {
+      CType: "SortOperation",
+      Collator: { CaseSensitive: false, Locale: null },
+      Direction: sort.direction === "asc" ? "Asc" : "Desc",
+      PreserveGrouping: false,
+      SortTuple: [{ FieldName: "[Measures].[Measures]", Value: it.id }],
+      SortType: "Datacell",
+    },
+  ];
+  ext.sorts = [{ id: ref, direction: sort.direction === "asc" ? "ASCENDING" : "DESCENDING", breakGrouping: true, isSortByMeasure: true, type: "DataCellValue" }];
+  viz.isDynamicSecondaryMeasureSort = { [ref]: true };
+  return `sort: ${label(ctx, it)} ${sort.direction}`;
+}
+
+/**
+ * Top/Bottom N (recorded 2026-11-09, Rank → All Dimensions → Top 5): RANKING_CONDITION in the query's
+ * ConditionsRepo, ranks[] in the external state, others below; the column subset widens to 10000.
+ */
+function setTop(ctx: Ctx, top: ChartSpec["top"]): string {
+  const { viz } = ctx;
+  const q = viz.ffQuery;
+  const ext = (viz.initialUQMExternalState ??= {});
+  if (!top) {
+    if (q.ConditionsRepo?.Elements) q.ConditionsRepo.Elements = q.ConditionsRepo.Elements.filter((c: Json) => c.Name !== "RANKING_CONDITION");
+    ext.ranks = [];
+    delete ext.hadRankConditions;
+    return "top: none";
+  }
+  if (!Number.isInteger(top.n) || top.n < 1) throw new Error("top.n must be a whole number ≥ 1");
+  const it = measureItem(ctx, top.by);
+  const role = FEEDS[viz.type];
+  const dim =
+    top.dimension ??
+    viz.bindings.find((b: Json) => b.feed === role?.dimensions)?.source?.map(parseSource).find((x: Item | undefined) => x?.kind === "dimension")?.id;
+  if (!dim) throw new Error("No dimension to rank — pass top.dimension");
+  if (!ctx.dims.has(dim)) throw new Error(`Unknown dimension '${dim}'`);
+  const dimRef = JSON.stringify([{ datasetId: ctx.datasetId }, { dimensionId: dim }]);
+  const cond = {
+    Active: true,
+    AfterVisibilityFilter: true,
+    CType: "Condition",
+    EvaluateOnDimensions: "givenList",
+    EvaluateOnDimensionsList: [dim],
+    IsBackendCondition: false,
+    Name: "RANKING_CONDITION",
+    Threshold: [{ CType: "ConditionThreshold", Comparison: top.bottom ? "BOTTOM_N" : "TOP_N", Low: top.n, MeasureCoordinate: [{ DimensionName: "CustomDimension1", MemberName: it.id }] }],
+  };
+  q.ConditionsRepo = { CType: "ConditionsManager", Elements: [...(q.ConditionsRepo?.Elements ?? []).filter((c: Json) => c.Name !== "RANKING_CONDITION"), cond] };
+  if (q.SubSetDescription) q.SubSetDescription.ColumnTo = Math.max(q.SubSetDescription.ColumnTo ?? 0, 10000);
+  ext.ranks = [{ primaryMeasureId: sourceOf(ctx, it), direction: top.bottom ? "ASCENDING" : "DESCENDING", limit: top.n, rankDimensions: [dimRef] }];
+  ((ext.othersOptions ??= { isOthersDetailsChecked: false, isOthersDetailsAvailable: false, othersAlignment: {} }).othersAlignment ??= {})[dimRef] = "BOTTOM";
+  ext.hadRankConditions = true;
+  viz.groupRemainingInfos ??= [];
+  return `${top.bottom ? "bottom" : "top"} ${top.n} ${dim} by ${label(ctx, it)}`;
+}
+
+/** Bar/column orientation (recorded 2026-11-09, Builder → Chart Orientation). */
+function setOrientation(ctx: Ctx, o: "horizontal" | "vertical"): string {
+  const { viz } = ctx;
+  if (viz.type !== "barcolumn" && viz.type !== "stackedbar") throw new Error(`Orientation applies to bar/column charts, not ${viz.type}`);
+  ((viz.properties ??= {}).general ??= {}).inverted = o === "horizontal";
+  const up = ((viz.userPreferences ??= {}).general ??= {});
+  up.orientation = o;
+  (up.label ??= {}).disableDiagonal = o === "vertical";
+  return `orientation: ${o}`;
 }

@@ -14,11 +14,24 @@ export const calcRef = (id: string) => JSON.stringify([{ calculationId: id }]);
 export const measureRef = (datasetId: string, m: string) =>
   JSON.stringify([{ datasetId }, { dimensionId: "CustomDimension1" }, { measureId: m }]);
 
-function calcEntity(content: Json): Json {
-  const e = content.entities.find((x: Json) => x.type === "calculation");
-  if (!e) throw new Error("Story has no calculation entity");
-  return (e.entities ??= []) && e;
+/**
+ * The story's calculation entity; stories from the generator (and fresh API stories) have none until the first
+ * calculation — SAC creates it the same way (`<app prefix>:calculation`, version 1.6, next to the datasets).
+ */
+export function ensureCalcEntity(content: Json): Json {
+  let e = content.entities.find((x: Json) => x?.type === "calculation");
+  if (!e) {
+    const app = content.entities.find((x: Json) => typeof x?.id === "string" && x.id.endsWith(":application"));
+    const prefix = app ? app.id.slice(0, -":application".length) : content.entities.find((x: Json) => x?.type === "story")?.id ?? randomUUID();
+    e = { id: `${prefix}:calculation`, type: "calculation", entities: [], version: "1.6" };
+    const at = content.entities.findIndex((x: Json) => x?.type === "dataset");
+    content.entities.splice(at >= 0 ? at : content.entities.length, 0, e);
+  }
+  e.entities ??= [];
+  return e;
 }
+
+const calcEntity = ensureCalcEntity;
 
 /** Restricted measure: `measure` filtered to members of `dimension` whose key begins with `beginsWith` (e.g. a year). */
 export function addRestrictedMeasure(

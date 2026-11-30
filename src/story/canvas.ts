@@ -5,6 +5,7 @@
  * fixed sides. Header/filter/KPI areas use fixed tops, the body uses top + bottom 0 so it fills the rest and scrolls.
  */
 
+import { laneOf, placeInLane } from "./lane.js";
 import { randomUUID } from "node:crypto";
 import { appEntity, outlineNames, storyEntity } from "./content.js";
 import { containerLayout, removeWidget, type Fragment } from "./fragments.js";
@@ -208,9 +209,16 @@ export function setWidgetPosition(
   content: Json,
   widgetName: string,
   pos: { left?: number; top?: number; right?: number; bottom?: number; width?: number; height?: number },
-) {
+  opts: { shift?: boolean } = {},
+): Json {
   const hit = [...outlineNames(content).entries()].find(([, n]) => n.name === widgetName);
   if (!hit) throw new Error(`No widget named '${widgetName}'`);
+  // responsive lanes: grid cells, the others make room
+  const lane = laneOf(content, hit[0]);
+  if (lane) {
+    if (pos.right !== undefined || pos.bottom !== undefined) throw new Error("In a responsive lane use left/top/width/height (grid cells), not right/bottom");
+    return placeInLane(content, lane, hit[0], pos, opts.shift ?? true);
+  }
   let def: Json;
   for (const page of storyEntity(content).data.pages ?? [])
     for (const l of page?.content?.layouts ?? []) for (const s of l?.definition?.page?.sections ?? []) for (const w of s?.widgets ?? []) if (w?.widgetId === hit[0]) def = w.definition;
@@ -256,6 +264,7 @@ export function setWidgetPosition(
   if (pos.bottom === undefined && pos.height !== undefined) d.bottomUnit = "auto";
   d.minOccupiedWidth = Math.min(d.minOccupiedWidth ?? 48, 48);
   d.minOccupiedHeight = Math.min(d.minOccupiedHeight ?? 32, 32);
+  return { ...pos, unit: "pixel" };
 }
 
 const escapeHtml = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -310,7 +319,7 @@ type Sides = number | { top?: number; right?: number; bottom?: number; left?: nu
 export function setFlowLayout(
   content: Json,
   container: string,
-  opts: { padding?: Sides; gap?: number | { horizontal?: number; vertical?: number }; order?: string[]; sizes?: Record<string, { width?: number; height?: number }> },
+  opts: { padding?: Sides; gap?: number | { horizontal?: number; vertical?: number }; order?: string[]; sizes?: Record<string, { width?: number | string; height?: number | string }> },
 ): { children: string[] } {
   const names = outlineNames(content);
   const hit = [...names.entries()].find(([, n]) => n.name === container);
@@ -356,12 +365,40 @@ export function setFlowLayout(
     if (!sec) throw new Error(`'${name}' is not in '${container}'`);
     const def = sec.widgets[0].definition;
     const dyn = (def.dynamicLayout ??= {});
-    for (const k of ["width", "height"] as const)
-      if (size[k] !== undefined) {
-        def[k] = size[k];
-        dyn[k] = size[k];
-        dyn[`${k}Unit`] = "pixel";
-      }
+    for (const k of ["width", "height"] as const) {
+      const v = size[k];
+      if (v === undefined) continue;
+      // "33.33%" = share of the flow panel, numbers = pixels
+      const pct = typeof v === "string" ? v.trim().match(/^(\d+(?:\.\d+)?)\s*%$/) : null;
+      if (typeof v === "string" && !pct) throw new Error(`${name}.${k}: use a number (pixels) or a percentage like "33.33%"`);
+      dyn[k] = pct ? Number(pct[1]) : v;
+      dyn[`${k}Unit`] = pct ? "percent" : "pixel";
+      if (!pct) def[k] = v;
+    }
   }
   return { children: layout.definition.page.sections.map(nameOf) };
+}
+
+/**
+ * A tile added to a flow panel whose children share its width in percent (the KPI bar): every child gets 100/n %
+ * and the height of the others, instead of the fixed 300×140 px box of a copy. Returns the new share or undefined.
+ */
+export function shareFlowWidth(content: Json, container: string): number | undefined {
+  const { layout } = containerLayout(content, container);
+  if (layout.definition?.page?.definition?.layoutType !== "FLOW") return undefined;
+  const sections: Json[] = layout.definition.page.sections ?? [];
+  const dyns = sections.map((s) => (s.widgets[0].definition.dynamicLayout ??= {}));
+  const model = dyns.find((d) => d.widthUnit === "percent");
+  if (!model || dyns.length < 2) return undefined;
+  const share = Math.round((100 / dyns.length) * 100) / 100;
+  for (const [i, d] of dyns.entries()) {
+    d.width = share;
+    d.widthUnit = "percent";
+    if (model.height !== undefined) {
+      d.height = model.height;
+      d.heightUnit = model.heightUnit;
+      if (model.heightUnit === "pixel") sections[i].widgets[0].definition.height = model.height;
+    }
+  }
+  return share;
 }

@@ -10,7 +10,7 @@
 import { randomUUID } from "node:crypto";
 import { browser } from "../browser/session.js";
 import { tenantPackage } from "./content.js";
-import { objectmgr } from "./dataaction.js";
+import { findByName, objectmgr, packageAndId } from "./dataaction.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Json = any;
@@ -26,14 +26,16 @@ export interface MultiActionStep {
 }
 
 async function dataActionMeta(id: string): Promise<Json> {
-  const res = await browser.request("GET", `/sap/fpa/services/rest/v5/internal/dataActions/${tenantPackage()}:${id}?tenant=${encodeURIComponent(browser.tenantId ?? "")}`);
+  const res = await browser.request("GET", `/sap/fpa/services/rest/v5/internal/dataActions/${packageAndId(id).join(":")}?tenant=${encodeURIComponent(browser.tenantId ?? "")}`);
   if (res.status >= 400) throw new Error(`Data action ${id} not found (${res.status})`);
   return (res.body as Json).dataAction;
 }
 
 async function tasks(steps: MultiActionStep[]): Promise<Json[]> {
   const out: Json[] = [];
-  for (const s of steps) {
+  for (const s0 of steps) {
+    // names work too (T11: a name gave 404)
+    const s = { ...s0, dataActionId: await findByName("PLANNINGSEQUENCE", s0.dataActionId) };
     const meta = await dataActionMeta(s.dataActionId);
     const target = meta.parameters?.find((p: Json) => p.isTargetVersionParameter);
     if (!target) throw new Error(`Data action ${meta.name} has no target version parameter`);
@@ -42,7 +44,7 @@ async function tasks(steps: MultiActionStep[]): Promise<Json[]> {
       name: s.name,
       taskType: "DATA_ACTION",
       taskMetadata: [
-        { name: "dataActionId", value: `${tenantPackage()}:${s.dataActionId}` },
+        { name: "dataActionId", value: packageAndId(s.dataActionId).join(":") },
         { name: "autoPublish", value: { enabled: s.autoPublish ?? false, filterOutReadOnlyFacts: false } },
         { name: "applyPlanningArea", value: "Default" },
       ],

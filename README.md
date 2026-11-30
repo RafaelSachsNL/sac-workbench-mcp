@@ -35,16 +35,17 @@ planning. More on SAP Analytics Cloud on the [NextLytics blog](https://www.nextl
 Sister project for SAP BW/4HANA: [bw-modeling-mcp](https://github.com/dnic-dev/bw-modeling-mcp) —
 [Agentic AI meets SAP BW](https://www.nextlytics.com/blog/agentic-ai-meets-sap-bw).
 
-## What's new — v0.3.0
+## What's new — v0.4.0
 
-First public release. Highlights: complete dashboards in one call (on Datasphere models and on SAC models — planning, Seamless and analytic), declarative chart editing (type, feeds, filters,
-hierarchy, colours), restricted and calculated measures, KPI tiles as Numeric Point, layout checks per screen width,
-planning models with dimensions, hierarchies and data reloads, and Datasphere model search. See
-[CHANGELOG.md](CHANGELOG.md).
+Planning. A rolling forecast end to end: load actuals from Excel (`sac_import_csv`), a forecast story with one
+input-ready table, and planning actions in one call (`sac_story_add_planning_actions`: new forecast / plan versions
+and an "Apply Target" data action). Plans can be written with explicit distribution, copied with factors per member
+group, compared, locked and undone step by step. Also: data actions with templates and dry runs, story controls
+(dropdown, slider …), version comparison, widget data reading. See [CHANGELOG.md](CHANGELOG.md).
 
 ## What it can do
 
-178 tools in these areas, plus 3 expert tools for extending the server ([see below](#extending-the-server-expert-tools)) — the full list with parameters is in [TOOLS.md](TOOLS.md), how it works inside in
+203 tools in these areas, plus 4 expert tools for extending the server ([see below](#extending-the-server-expert-tools)) — the full list with parameters is in [TOOLS.md](TOOLS.md), how it works inside in
 [ARCHITECTURE.md](ARCHITECTURE.md):
 
 | Area | Examples |
@@ -54,11 +55,11 @@ planning models with dimensions, hierarchies and data reloads, and Datasphere mo
 | Look & feel | `sac_theme_create` / `sac_theme_update` (with CSS validation against the SAC rules), `sac_story_css`, `sac_story_style_widget`, `sac_story_format_widget`, `sac_composite_header_create` |
 | Scripting | `sac_scripts_get`, `sac_script_event_set`, `sac_script_function_set`, `sac_script_variable_set`, `sac_story_check_runtime`, `sac_story_inspect` (layout check: scrollbars, overhang, errors per widget) |
 | Story internals | `sac_story_get`, `sac_story_transform` (patch by function in an isolated context — not a security boundary, automatic snapshot), `sac_story_restore`, `sac_story_snapshot`, `sac_story_diff`, `sac_story_patch` |
-| Planning | `sac_planning_model_create`, `sac_model_dimension_add`, `sac_model_hierarchy_set`, `sac_model_members_set`, `sac_model_data_reload`, `sac_plan_read` / `sac_plan_write` / `sac_plan_publish` / `sac_plan_revert`, `sac_dataaction_create` / `_run`, `sac_multiaction_create`, `sac_planning_story_create`, `sac_planning_forecast_story_create` |
+| Planning | `sac_planning_model_create`, `sac_import_csv`, `sac_model_hierarchy_set`, `sac_model_members_set`, `sac_plan_read` / `sac_plan_write` / `sac_plan_copy` / `sac_plan_compare` / `sac_plan_publish` / `sac_plan_undo`, `sac_plan_version_create`, `sac_plan_lock`, `sac_dataaction_create` / `_get` / `_run`, `sac_multiaction_create`, `sac_planning_forecast_story_create`, `sac_story_add_planning_actions`, `sac_story_add_control` |
 | Data Analyzer & models | `sac_insight_create` / `_update`, `sac_live_model_create`, `sac_models_list`, `sac_model_metadata`, `sac_datasphere_search` (find a Datasphere model's space without a Datasphere login) |
 | Files | `sac_files_list`, `sac_folder_create`, `sac_resource_move` / `_rename` / `_delete` (to Deleted Files), `sac_stories_copy` |
 | Public REST APIs | data import / export, users & teams (SCIM), content transport, schedules, calendar, translation, audit, multi actions |
-| Exploring | `sac_capture_start` / `_stop` / `_get` (record what the SAC UI sends), `sac_contentlib`, `sac_browser_ui`, `sac_browser_screenshot`; expert tools 🔧 `sac_replay`, `sac_api_request`, `sac_browser_eval` (off by default) |
+| Exploring | `sac_capture_start` / `_stop` / `_get` (record what the SAC UI sends), `sac_contentlib`, `sac_browser_screenshot`; expert tools 🔧 `sac_browser_ui`, `sac_replay`, `sac_api_request`, `sac_browser_eval` (off by default) |
 
 ### Try it
 
@@ -210,7 +211,7 @@ SMOKE_FORECAST="<seamless model>,<row dimension>,<measure>" npm run smoke -- …
 
 ### Extending the server (expert tools)
 
-Three tools give raw access to the tenant and are meant for developing new tools, not for everyday use. They are
+Four tools give raw access to the tenant and are meant for developing new tools, not for everyday use. They are
 **off by default** and only loaded with `"expertTools": true` in `sac-mcp.config.json` or `SAC_EXPERT_TOOLS=true`:
 
 | Tool | What it does |
@@ -218,6 +219,7 @@ Three tools give raw access to the tenant and are meant for developing new tools
 | `sac_browser_eval` | runs any JavaScript inside the signed-in SAC page (UI5/FPA runtime) |
 | `sac_api_request` | sends any HTTP request to the tenant, documented or internal |
 | `sac_replay` | replays a recorded UI request, optionally with changed parameters |
+| `sac_browser_ui` | clicks, types and scrolls in the SAC UI of the server's browser session |
 
 They bypass the guard rails of the regular tools (snapshots, validation, signal-colour check), so switch them on only
 in a sandbox tenant while you develop.

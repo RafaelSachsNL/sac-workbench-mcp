@@ -56,9 +56,20 @@ export async function createLiveModel(opts: LiveSource & { name: string; folderI
 }
 
 /** Kind and source of a model (CUBE resource): native SAC model or live model on Datasphere. */
-export async function describeModel(cubeId: string): Promise<{ cubeId: string; live?: LiveSource; name: string }> {
+/** DataSource of a Seamless planning model (stored in Datasphere, addressed like an SAC model) */
+export interface SeamlessSource {
+  SchemaName: string;
+  ObjectName: string;
+  System: string;
+}
+
+export async function describeModel(cubeId: string): Promise<{ cubeId: string; live?: LiveSource; seamless?: SeamlessSource; name: string }> {
   const res = await contentlib("getContent", { resourceType: "CUBE", resourceId: cubeId, oOpt: {} });
   const text = typeof res?.cdata === "string" ? res.cdata : JSON.stringify(res?.cdata ?? "");
+  // Seamless models also name a Datasphere connection, but are opened through their own planning DataSource
+  const cd = typeof res?.cdata === "string" ? JSON.parse(res.cdata) : res?.cdata;
+  if (cd?.type === "Planning" && cd.DataSource?.System)
+    return { cubeId, name: res?.name ?? cubeId, seamless: cd.DataSource as SeamlessSource };
   const pick = (k: string) => text.match(new RegExp(`\\\\?"${k}\\\\?":\\s*\\\\?"([^"\\\\]+)`))?.[1];
   const connection = pick("connectionName");
   const name = res?.name ?? cubeId;
@@ -235,11 +246,12 @@ function datasphereEntities(live: LiveSource, layout: InsightLayout, now: string
   return [document, dataset];
 }
 
-function sacModelEntities(cubeId: string, layout: InsightLayout, now: string): Json[] {
+function sacModelEntities(cubeId: string, layout: InsightLayout, now: string, seamless?: SeamlessSource): Json[] {
   const pkg = `${tenantPackage()}.${cubeId}`;
   const modelId = `${pkg}:${cubeId}`;
-  const schema = `TENANT_${tenantPackage().replace(/^t\./, "")}`;
-  const object = `/${pkg}/${cubeId}_qs`;
+  const schema = seamless?.SchemaName ?? `TENANT_${tenantPackage().replace(/^t\./, "")}`;
+  const object = seamless?.ObjectName ?? `/${pkg}/${cubeId}_qs`;
+  const system = seamless?.System ?? "EHS";
   const datasetId = `planning:[${schema}][][${object}]`;
   const document = {
     createDate: now,
@@ -249,15 +261,15 @@ function sacModelEntities(cubeId: string, layout: InsightLayout, now: string): J
     fileType: "Document",
     filterLineConfig: filterLine(layout, { FilterLineCascadingSetting: "Default", displayDimensionMapping: {}, filterTokens: {}, groupDimensions: true }),
     forcePrompt: false,
-    inaRepo: queryModel({ ObjectName: object, SchemaName: schema, System: "EHS", Type: "Planning" }, layout),
+    inaRepo: queryModel({ ObjectName: object, SchemaName: schema, System: system, Type: "Planning" }, layout),
     model: modelId,
     modifiedDate: now,
     queryDetailsConfig: null,
     suppressExitVariables: false,
-    system: "EHS",
+    system,
   };
   const dataset = {
-    data: { forcePrompt: false, id: datasetId, isRemote: "false", modelId: cubeId, packageName: pkg },
+    data: { forcePrompt: false, id: datasetId, isRemote: seamless ? "true" : "false", modelId: cubeId, packageName: pkg },
     id: datasetId,
     type: "dataset",
   };
@@ -276,9 +288,10 @@ export async function createInsight(opts: {
 }): Promise<{ insightId: string; live?: LiveSource }> {
   let live = opts.live;
   if (!live && !opts.cubeId) throw new Error("Pass cubeId or a Datasphere source");
-  if (!live) live = (await describeModel(opts.cubeId!)).live;
+  let seamless: SeamlessSource | undefined;
+  if (!live) ({ live, seamless } = await describeModel(opts.cubeId!));
   const now = new Date().toISOString();
-  const entities = live ? datasphereEntities(live, opts.layout, now) : sacModelEntities(opts.cubeId!, opts.layout, now);
+  const entities = live ? datasphereEntities(live, opts.layout, now) : sacModelEntities(opts.cubeId!, opts.layout, now, seamless);
   const cdata = {
     content: {
       entities,
