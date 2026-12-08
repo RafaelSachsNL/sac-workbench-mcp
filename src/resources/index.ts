@@ -19,6 +19,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { readFileSync } from "node:fs";
+import { toolMode, translateToolNames } from "../tools/_focused.js";
+
+const forMode = (text: string) => (toolMode() === "focused" ? translateToolNames(text) : text);
 import { resolve } from "node:path";
 import { dirOf } from "../paths.js";
 
@@ -26,7 +29,7 @@ export function registerResources(server: McpServer): void {
   // story guidelines as a readable document
   server.resource("story-guidelines", "sac://guidelines/story", async (uri) => ({
     contents: [
-      { uri: uri.href, mimeType: "text/markdown", text: readFileSync(resolve(dirOf(import.meta.url), "..", "..", "docs", "STORY_GUIDELINES.md"), "utf8") },
+      { uri: uri.href, mimeType: "text/markdown", text: forMode(readFileSync(resolve(dirOf(import.meta.url), "..", "..", "docs", "STORY_GUIDELINES.md"), "utf8")) },
     ],
   }));
 

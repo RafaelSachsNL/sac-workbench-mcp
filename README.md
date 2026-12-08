@@ -31,11 +31,24 @@ planning. More on SAP Analytics Cloud on the [NextLytics blog](https://www.nextl
 2. **Controlling SAP Analytics Cloud with Claude: a home-built MCP server** — the introduction to this server: what
    it does, how it works and what we learned building it.
    https://www.nextlytics.com/blog/controlling-sap-analytics-cloud-with-claude-a-home-built-mcp-serve
+3. **SAC Planning by Prompt in Under 5 Minutes** — planning with this server: Claude turns an Excel file into a
+   planning model with an input-ready story and planning actions in under five minutes.
+   https://www.nextlytics.com/blog/sac-planning-by-prompt-in-under-5-minutes
 
 Sister project for SAP BW/4HANA: [bw-modeling-mcp](https://github.com/dnic-dev/bw-modeling-mcp) —
 [Agentic AI meets SAP BW](https://www.nextlytics.com/blog/agentic-ai-meets-sap-bw).
 
-## What's new — v0.4.0
+## What's new — v0.5.0
+
+Focus mode, inspired by [bw-modeling-mcp 2.0](https://github.com/dnic-dev/bw-modeling-mcp). The client now sees 21
+grouped tools instead of 203: each takes an `operation`, and `sac_describe(tool, operation)` returns the full
+description and parameters of one operation when the agent needs it. Every action stays reachable, the individual
+tools stay callable by name, and `toolMode: "full"` brings back the old list. Measured with seven SAC tasks: 28
+instead of 40 tool calls; tool descriptions 46,700 → 28,400 tokens. How much you gain depends on the client: clients
+that load every tool description up front save the context, Claude Code loads MCP tools on demand, so there the win is
+fewer calls. See [TOOLS.md](TOOLS.md#focus-mode-default) for which operation maps to which tool.
+
+## v0.4.0
 
 Planning. A rolling forecast end to end: load actuals from Excel (`sac_import_csv`), a forecast story with one
 input-ready table, and planning actions in one call (`sac_story_add_planning_actions`: new forecast / plan versions
@@ -45,7 +58,7 @@ group, compared, locked and undone step by step. Also: data actions with templat
 
 ## What it can do
 
-203 tools in these areas, plus 4 expert tools for extending the server ([see below](#extending-the-server-expert-tools)) — the full list with parameters is in [TOOLS.md](TOOLS.md), how it works inside in
+203 tools in these areas (grouped into 21 tools with an `operation` in the default focus mode), plus 4 expert tools for extending the server ([see below](#extending-the-server-expert-tools)) — the full list with parameters is in [TOOLS.md](TOOLS.md), how it works inside in
 [ARCHITECTURE.md](ARCHITECTURE.md):
 
 | Area | Examples |
@@ -170,6 +183,7 @@ environment variables override it.
 | `user` | `SAC_USER` | SAC user id; detected when empty |
 | `readOnly` | `SAC_READ_ONLY` | `true` blocks every write operation |
 | `expertTools` | `SAC_EXPERT_TOOLS` | `true` also loads `sac_browser_eval`, `sac_api_request` and `sac_replay` (raw access, off by default) |
+| `toolMode` | `SAC_TOOL_MODE` | `focused` (default): 21 grouped tools with an `operation` plus `sac_describe`; `full`: every tool on its own |
 | `defaults.connection` / `.space` / `.folderId` | `SAC_DEFAULT_CONNECTION` / `_SPACE` / `_FOLDER` | defaults for Datasphere models and new stories |
 | `browser.profileDir` / `.channel` / `.headless` | `SAC_BROWSER_PROFILE` / `_CHANNEL` / `_HEADLESS` | Chrome profile and mode |
 | `oauth.clientId` / `.clientSecret` / `.tokenUrl` | `SAC_CLIENT_ID` / `_SECRET` / `SAC_TOKEN_URL` | optional OAuth client for `/api/v1` |

@@ -2,6 +2,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { readFileSync } from "node:fs";
+import { toolMode, translateToolNames } from "../tools/_focused.js";
+
+/** tool names in prompt texts in the form the client sees (focus mode: sac_x(operation: "y")) */
+const forMode = (text: string) => (toolMode() === "focused" ? translateToolNames(text) : text);
 import { resolve } from "node:path";
 import { dirOf } from "../paths.js";
 
@@ -23,7 +27,7 @@ export function registerPrompts(server: McpServer) {
                     role: "user",
                     content: {
                         type: "text",
-                        text: `Follow these rules for every SAP Analytics Cloud story you create or change:\n\n${readFileSync(GUIDELINES, "utf8")}`,
+                        text: forMode(`Follow these rules for every SAP Analytics Cloud story you create or change:\n\n${readFileSync(GUIDELINES, "utf8")}`),
                     },
                 },
             ],

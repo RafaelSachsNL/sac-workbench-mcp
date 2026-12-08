@@ -21,9 +21,10 @@ const AREAS = [
 const transport = new StdioClientTransport({
   command: "node",
   args: [fileURLToPath(new URL("../build/index.js", import.meta.url))],
-  env: { ...process.env, SAC_EXPERT_TOOLS: "true" },
+  env: { ...process.env, SAC_EXPERT_TOOLS: "true", SAC_TOOL_MODE: "full" },
   stderr: "ignore",
 });
+const { FOCUSED_TOOLS } = await import(new URL("../build/tools/_focused.js", import.meta.url).href);
 const EXPERT = new Set(["sac_browser_eval", "sac_api_request", "sac_replay", "sac_browser_ui"]);
 const client = new Client({ name: "gen-tools-md", version: "0.0.1" });
 await client.connect(transport);
@@ -48,6 +49,17 @@ out.push(`Every tool the server registers — ${tools.length - EXPERT.size} tool
 out.push("Tools marked ✏️ change something in SAC and only run with `allowalteration: true`; the others only read.");
 out.push("Tools marked 🔧 are expert tools, only loaded with `expertTools: true` / `SAC_EXPERT_TOOLS=true`.");
 out.push("Required parameters are **bold**. For what the server does as a whole see the [README](README.md).", "");
+out.push("## Focus mode (default)", "");
+out.push("By default the client sees 21 grouped tools instead of the individual ones below (`toolMode: \"focused\"`). Each");
+out.push("grouped tool takes an `operation`; `sac_describe(tool, operation)` returns the full description and parameters.");
+out.push("The individual tools stay callable by name; `toolMode: \"full\"` / `SAC_TOOL_MODE=full` lists them instead.", "");
+out.push("| Grouped tool | Operation → individual tool |", "|---|---|");
+const names = new Set(tools.map((t) => t.name));
+for (const spec of FOCUSED_TOOLS) {
+  const ops = Object.entries(spec.ops).filter(([, t]) => names.has(t) && !EXPERT.has(t));
+  if (ops.length) out.push(`| \`${spec.name}\` | ${ops.map(([op, t]) => `${op} → \`${t}\``).join(", ")} |`);
+}
+out.push("| `sac_describe` | full description and parameters of one operation |", "");
 out.push("## Contents", "");
 for (const [a, list] of groups) if (list.length) out.push(`- [${a}](#${a.toLowerCase().replace(/[^a-z0-9 -]/g, "").replace(/ /g, "-")}) — ${list.length} tools`);
 out.push("");

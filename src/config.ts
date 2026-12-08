@@ -19,6 +19,8 @@ export interface FileConfig {
   user?: string;
   readOnly?: boolean;
   expertTools?: boolean;
+  /** focused (~20 tools with an operation parameter, default) or full (every tool on its own) */
+  toolMode?: "focused" | "full";
   defaults?: {
     /** SAC live connection to Datasphere */
     connection?: string;
@@ -68,6 +70,8 @@ export const config = {
   readOnly: (env("SAC_READ_ONLY") ?? String(file.readOnly ?? false)) === "true",
   /** Raw access to the tenant (arbitrary JS in the page, any API path, replaying recorded calls) — off unless asked for. */
   expertTools: (env("SAC_EXPERT_TOOLS") ?? String(file.expertTools ?? false)) === "true",
+  /** focused: ~20 tools that pick an operation (a fifth of the tool payload in the model's context); full: every tool */
+  toolMode: ((env("SAC_TOOL_MODE") ?? file.toolMode ?? "focused") === "full" ? "full" : "focused") as "focused" | "full",
   defaults: {
     connection: env("SAC_DEFAULT_CONNECTION") ?? file.defaults?.connection,
     space: env("SAC_DEFAULT_SPACE") ?? file.defaults?.space,

@@ -11,6 +11,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { registerTools } from "./tools/index.js";
 import { withSafeParamNames } from "./tools/_param-names.js";
+import { installFocusedSurface } from "./tools/_focused.js";
 import { registerResources } from "./resources/index.js";
 import { registerPrompts } from "./prompts/index.js";
 import { readFileSync } from "node:fs";
@@ -31,6 +32,8 @@ async function main(): Promise<void> {
 
   // 2. Register tool handlers  (src/tools/index.ts)
   registerTools(withSafeParamNames(server));
+  // focus mode: ~20 focused tools on top of the full ones (tools/list and tools/call replaced)
+  installFocusedSurface(server);
 
 
   // 3. Register resource handlers  (src/resources/index.ts)

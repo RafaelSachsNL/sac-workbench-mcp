@@ -5,6 +5,23 @@ All notable changes to this project. Format: [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-08
+
+Focus: a smaller tool surface for the agent (idea from [bw-modeling-mcp 2.0](https://github.com/dnic-dev/bw-modeling-mcp)).
+
+### Added
+
+- **Focus mode** (`toolMode` / `SAC_TOOL_MODE`, default `focused`): 21 grouped tools (`sac_find`, `sac_files`,
+  `sac_story_build`, `sac_story_read`, `sac_story_widget`, `sac_chart`, `sac_story_style`, `sac_story_script`,
+  `sac_story_internals`, `sac_analyzer`, `sac_plan_data`, `sac_plan_version`, `sac_dataaction`, `sac_model`,
+  `sac_import`, `sac_export`, `sac_admin`, `sac_session`, `ping`, `smart_query`, `sac_describe`) instead of 203. Each
+  grouped tool takes an `operation`; the operation enum lists what every operation requires; parameters keep their
+  full structure (only descriptions are shortened). `sac_describe(tool, operation)` returns the complete description
+  and schema of one operation. The individual tools stay callable by name; tool names in descriptions, prompts and
+  results are shown in the form the client sees. Tool descriptions 46,700 → 28,400 tokens; in a test with seven SAC
+  tasks 28 instead of 40 tool calls. `toolMode: "full"` keeps the previous behaviour.
+- TOOLS.md: section mapping each operation to its individual tool.
+
 ## [0.4.0] — 2026-11-30
 
 Focus: planning. A rolling forecast — model from an Excel file, input-ready forecast story, planning actions — now
@@ -98,6 +115,7 @@ takes a handful of calls, and plans can be written, copied, compared, locked and
 - `readOnly` is enforced centrally for every tool; write tools need `allowalteration: true`.
 - No SAC passwords are stored; the SSO session lives in the server's own browser profile.
 
-[Unreleased]: https://github.com/RafaelSachsNL/sac-workbench-mcp/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/RafaelSachsNL/sac-workbench-mcp/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/RafaelSachsNL/sac-workbench-mcp/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/RafaelSachsNL/sac-workbench-mcp/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/RafaelSachsNL/sac-workbench-mcp/releases/tag/v0.3.0
