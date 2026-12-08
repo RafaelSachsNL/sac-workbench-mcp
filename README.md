@@ -25,17 +25,17 @@ REST APIs.
 sac-workbench-mcp is built at [NextLytics](https://www.nextlytics.com/en/), a consultancy for data platforms, analytics and
 planning. More on SAP Analytics Cloud on the [NextLytics blog](https://www.nextlytics.com/blog/tag/sap-analytics-cloud).
 
-1. **Trick or Theme: Dark Mode in SAP Analytics Cloud** — a use case built with this server: the dark theme, the story
+1. **Trick or Theme: Dark Mode in SAP Analytics Cloud** -> a use case built with this server: the dark theme, the story
    CSS and the dashboard in the post were created and tuned through the MCP server.
    https://www.nextlytics.com/blog/trick-or-theme-dark-mode-in-sap-analytics-cloud
-2. **Controlling SAP Analytics Cloud with Claude: a home-built MCP server** — the introduction to this server: what
+2. **Controlling SAP Analytics Cloud with Claude: a home-built MCP server** -> the introduction to this server: what
    it does, how it works and what we learned building it.
    https://www.nextlytics.com/blog/controlling-sap-analytics-cloud-with-claude-a-home-built-mcp-serve
-3. **SAC Planning by Prompt in Under 5 Minutes** — planning with this server: Claude turns an Excel file into a
+3. **SAC Planning by Prompt in Under 5 Minutes** -> planning with this server: Claude turns an Excel file into a
    planning model with an input-ready story and planning actions in under five minutes.
    https://www.nextlytics.com/blog/sac-planning-by-prompt-in-under-5-minutes
 
-Sister project for SAP BW/4HANA: [bw-modeling-mcp](https://github.com/dnic-dev/bw-modeling-mcp) —
+Sister project for SAP BW/4HANA: [bw-modeling-mcp](https://github.com/dnic-dev/bw-modeling-mcp) ->
 [Agentic AI meets SAP BW](https://www.nextlytics.com/blog/agentic-ai-meets-sap-bw).
 
 ## What's new — v0.5.0
